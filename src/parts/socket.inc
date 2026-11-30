@@ -57,6 +57,37 @@
 
 static int g_lock_fd = -1;
 
+/* Перезапуск из exec_always: killall -9 и запуск нового экземпляра идут
+   почти одновременно. Старый процесс ещё не успевает закрыть flock,
+   поэтому новый не должен сразу сдаваться — иначе после reload в сессии
+   не остаётся демона. Ждём освобождения до секунды. */
+constexpr int LOCK_WAIT_MS = 1000;
+constexpr int LOCK_POLL_MS = 5;
+
+[[nodiscard]] static bool lock_wait(int fd, const char *path) {
+  const struct timespec step = {.tv_sec = 0,
+                                .tv_nsec = LOCK_POLL_MS * 1000000L};
+  for (int waited = 0;;) {
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+      return true;
+    if (errno == EINTR) {
+      if (g_stop)
+        return false;
+      continue;
+    }
+    if (errno != EWOULDBLOCK && errno != EAGAIN) {
+      fprintf(stderr, "sms: flock %s: %s\n", path, strerror(errno));
+      return false;
+    }
+    if (waited >= LOCK_WAIT_MS)
+      return false;
+    struct timespec req = step;
+    while (nanosleep(&req, &req) != 0 && errno == EINTR)
+      ;
+    waited += LOCK_POLL_MS;
+  }
+}
+
 [[nodiscard]] static bool grab_lock(void) {
   char path[384];
   const char *dir = getenv("XDG_RUNTIME_DIR");
@@ -65,9 +96,17 @@ static int g_lock_fd = -1;
   else
     snprintf(path, sizeof path, "/tmp/sms-%d.lock", (int)getuid());
   int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (fd < 0)
+  if (fd < 0) {
+    if (errno == ELOOP) {
+      fprintf(stderr, "sms: lock-файл является симлинком (%s) — отказ\n",
+              path);
+      return false;
+    }
+    fprintf(stderr, "sms: предупреждение: не удалось открыть lock %s: %s\n",
+            path, strerror(errno));
     return true;
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+  }
+  if (!lock_wait(fd, path)) {
     close(fd);
     return false;
   }

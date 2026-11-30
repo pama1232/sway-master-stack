@@ -98,6 +98,17 @@
   return writev_all(fd, iov, 2);
 }
 
+static bool ipc_drain_oversize(int fd, uint32_t len) {
+  uint8_t sink[8192];
+  while (len > 0) {
+    size_t chunk = len < sizeof sink ? len : sizeof sink;
+    if (!read_all(fd, sink, chunk))
+      return false;
+    len -= (uint32_t)chunk;
+  }
+  return true;
+}
+
 /* NUL-терминированный malloc-буфер; при oversize payload ДРЕНИРУЕТСЯ,
  * чтобы сокет не рассинхронизировался. out_len — длина payload без NUL. */
 [[nodiscard]] static uint8_t *ipc_recv(int fd, uint32_t *type,
@@ -112,13 +123,7 @@
     return nullptr;
   *type = t; /* тип — только валидному кадру */
   if (len > IPC_MAX_LEN) {
-    uint8_t sink[65536]; /* 16× меньше read() на дренаже */
-    while (len > 0) {
-      size_t chunk = len < sizeof sink ? len : sizeof sink;
-      if (!read_all(fd, sink, chunk))
-        return nullptr;
-      len -= (uint32_t)chunk;
-    }
+    (void)ipc_drain_oversize(fd, len);
     return nullptr;
   }
   size_t total;

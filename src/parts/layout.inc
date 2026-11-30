@@ -1,10 +1,36 @@
-/* layout.inc — Гварды воркспейса и сбор тайлов.
+/* layout.inc — Гварды воркспейса, разбор меток и сбор тайлов.
  *
  * Фрагмент единого translation unit: включается из main.c после sms.h.
  * Порядок включения повторяет прежний порядок объявлений в main.c.
  * Экранирование имён для критериев Sway, DFS-сбор Tiled и idx_of. */
 
 #include "../sms.h"
+
+/* Канонический разбор метки демона: строго _[msp]<целое > 0>.
+   Отсекает пользовательские метки вроде _music, _scratch или _m1_note. */
+static bool parse_daemon_mark(const char *s, char *kind_out, int64_t *ws_out) {
+  if (s == nullptr || s[0] != '_')
+    return false;
+  char k = s[1];
+  if (k != 'm' && k != 's' && k != 'p')
+    return false;
+  if (s[2] < '0' || s[2] > '9')
+    return false;
+  /* Ведущий ноль — не наш формат (демон печатает %" PRId64): иначе
+     пользовательская метка _m007 считалась бы меткой стола 7. */
+  if (s[2] == '0')
+    return false;
+  errno = 0;
+  char *end = nullptr;
+  long long v = strtoll(s + 2, &end, 10);
+  if (errno != 0 || end == s + 2 || *end != '\0' || v <= 0 || v > INT64_MAX)
+    return false;
+  if (kind_out != nullptr)
+    *kind_out = k;
+  if (ws_out != nullptr)
+    *ws_out = (int64_t)v;
+  return true;
+}
 
 /* ── Гвард стола для слепых пачек: workspace="^имя$" — критерии sway
    матчатся как PCRE (i3 userguide: «…are actually regular
@@ -30,7 +56,7 @@ static bool ws_guard(char *out, size_t cap, const char *name) {
   memcpy(out, pre, o);
   for (const unsigned char *p = (const unsigned char *)name; *p != '\0'; p++) {
     unsigned char c = *p;
-    if (c < 0x20)
+    if (c < 0x20 || c == 0x7f)
       return false; /* контроль-байты */
     if (c == '\\' && p[1] == '"')
       return false; /* неоднозначно */
@@ -77,7 +103,7 @@ static bool ws_focus_cmd(char *out, size_t cap, const char *name) {
     if (strcasecmp(name, kw[k]) == 0)
       return false;
   for (const unsigned char *p = (const unsigned char *)name; *p != '\0'; p++)
-    if (*p == '"' || *p == '\'' || *p == '\\' || *p < 0x20)
+    if (*p == '"' || *p == '\'' || *p == '\\' || *p < 0x20 || *p == 0x7f)
       return false;
   int n = snprintf(out, cap, "workspace --no-auto-back-and-forth \"%s\"", name);
   return n > 0 && (size_t)n < cap;
@@ -90,11 +116,18 @@ typedef struct {
   int n; /* тайловых окон */
   int64_t id[TILED_MAX];
   json_object *parent[TILED_MAX]; /* родитель слота (жив, пока живо дерево) */
+  int64_t rx[TILED_MAX];          /* rect.x слота */
+  int64_t ry[TILED_MAX];          /* rect.y слота */
   int64_t rw[TILED_MAX];          /* rect.width слота */
+  int64_t rh[TILED_MAX];          /* rect.height слота */
+  int64_t ws_x;                   /* rect.x воркспейса */
+  int64_t ws_y;                   /* rect.y воркспейса */
   int64_t ws_w;                   /* rect.width воркспейса */
+  int64_t ws_h;                   /* rect.height воркспейса */
   int64_t master_id;              /* держатель _m<ws>, -1 = нет */
   int64_t stack_id;               /* держатель _s<ws>, -1 = нет */
   int64_t partner_id; /* держатель _p<ws> (место возврата), -1 = нет */
+  bool has_fs;        /* в поддереве есть fullscreen-окно: не трогать */
 } Tiled;
 
 static void collect(json_object *n, json_object *parent, const char *mk_m,
@@ -122,11 +155,20 @@ static void collect(json_object *n, json_object *parent, const char *mk_m,
     }
   }
   if (is_tiled_with_nodes(n, nodes)) {
+    /* fullscreen-окно живёт вне канона: swap/move переносят
+       fullscreen_mode на чужой контейнер, поэтому любой ретайл стола
+       с таким листом запрещён до выхода из fullscreen. Проверяем
+       только листья: у workspace fullscreen_mode ненулевой всегда. */
+    if (jint(n, "fullscreen_mode") > 0)
+      t->has_fs = true;
     if (t->n < TILED_MAX) {
       t->id[t->n] = id;
       t->parent[t->n] = parent;
       json_object *r = jget(n, "rect");
+      t->rx[t->n] = (r != nullptr) ? jint(r, "x") : 0;
+      t->ry[t->n] = (r != nullptr) ? jint(r, "y") : 0;
       t->rw[t->n] = (r != nullptr) ? jint(r, "width") : 0;
+      t->rh[t->n] = (r != nullptr) ? jint(r, "height") : 0;
       t->n++;
     } else {
       static bool warned = false; /* одного раза за процесс хватит */

@@ -21,11 +21,21 @@
      и глотать следующий жест юзера.
    Событие по окну под фокусом с короткой записью НЕ глотаем:
    move у Sway действует по фокусу, поэтому это скорее быстрый
-   жест юзера (см. echo_consume).
+   жест юзера (см. echo_consume_focused).
+   Событие по окну под фокусом со СТАРОЙ записью — тоже не глотаем:
+   эхо приходит за 2–4мс, а запись, которой больше ECHO_FRESH_MS,
+   уже не доказывает, что событие наше. Так протухший дубль (две
+   move-команды → одно событие) или не отработавшая команда больше
+   не съедают жест юзера через полсекунды.
    ── */
 
 constexpr int64_t ECHO_TTL_EXPLICIT_MS = 500;
 constexpr int64_t ECHO_TTL_SHORT_MS = 100;
+
+/* сколько эху позволено идти до своего события; замерено 2–4мс.
+   50мс — запас на загруженную машину и всё ещё много меньше
+   человеческого «нажал через четверть секунды после float». */
+constexpr int64_t ECHO_FRESH_MS = 50;
 
 static int64_t g_focus_ws = 0;  /* ws сфокусированного окна */
 static int64_t g_focus_win = 0; /* сфокусированное окно (window::focus):
@@ -85,6 +95,9 @@ static void echo_track_ttl(int64_t id, int64_t ttl) {
   g_echo[echo_n].ttl = ttl;
   g_echo[echo_n].seq = ++g_echo_seq;
   echo_n++;
+  if (g_debug)
+    fprintf(stderr, "echo+: id=%" PRId64 " ttl=%" PRId64 " seq=%" PRIu64 "\n",
+            id, ttl, g_echo_seq);
 }
 
 /* Sway отклонил команды пачки — их window::move не придут. Записи,
@@ -95,6 +108,9 @@ static void echo_rollback(uint64_t lo) {
   for (int i = 0; i < echo_n; i++)
     if (g_echo[i].seq <= lo)
       g_echo[w++] = g_echo[i];
+  if (g_debug && w != echo_n)
+    fprintf(stderr, "echo-rollback: lo=%" PRIu64 " снято=%d\n", lo,
+            echo_n - w);
   echo_n = w;
 }
 
@@ -115,35 +131,78 @@ static void echo_track(int64_t id) {
 /* С КОНЦА: записи одного id идут подряд (несколько move по одному
    окну); swap-remove кладёт последний элемент на место i, поэтому
    прямой цикл его бы пропустил. Съедаем РОВНО ОДНУ запись (одна
-   команда = одно эхо) и заодно стряхиваем протухшие. */
-static bool echo_consume(int64_t id) {
+   команда = одно эхо) и заодно стряхиваем протухшие. focused передаётся
+   снаружи, чтобы handle_event учитывал ещё и container.focused из
+   самого window::move (когда g_focus_win обнулился при смене стола). */
+static bool echo_consume_focused(int64_t id, bool focused) {
   int64_t now = now_ms();
   for (int i = echo_n - 1; i >= 0; i--) {
     if (now - g_echo[i].t >= g_echo[i].ttl) {
+      if (g_debug)
+        fprintf(stderr, "echo-expire: id=%" PRId64 " age=%" PRId64 "\n",
+                g_echo[i].id, now - g_echo[i].t);
       g_echo[i] = g_echo[--echo_n]; /* протухло — стряхиваем */
       continue;
     }
     if (g_echo[i].id != id)
       continue;
-    /* Короткая запись (переброс на соседний выход) — не факт, что
-       Sway её выполнил. Если окно под фокусом, это скорее быстрый
-       жест юзера (move действует по фокусу): не глотаем.
-       Лишний ретайл идемпотентен, а пропущенный жест оставил бы
-       сетку сломанной до следующего события. */
-    if (id == g_focus_win && g_echo[i].ttl != ECHO_TTL_EXPLICIT_MS) {
-      g_echo[i] = g_echo[--echo_n];
+    /* Окно под фокусом — единственное, на которое подействует жест
+       юзера (move у Sway идёт по фокусу). Короткая запись не факт,
+       что отработала; старая — уже не доказательство нашего эха.
+       Оба случая не глотаем: лишний ретайл идемпотентен, а
+       пропущенный жест оставил бы сетку сломанной до следующего
+       события. Снимаем все старые/короткие записи этого id, чтобы
+       лишний хвост не съел следующее движение. */
+    bool short_rec = g_echo[i].ttl != ECHO_TTL_EXPLICIT_MS;
+    bool stale = now - g_echo[i].t >= ECHO_FRESH_MS;
+    if (focused && (short_rec || stale)) {
+      if (g_debug)
+        fprintf(stderr,
+                "echo-: id=%" PRId64 " %s/фокус — не глотаем\n", id,
+                short_rec ? "short" : "stale");
+      for (int j = i; j >= 0; j--) {
+        if (g_echo[j].id == id &&
+            (g_echo[j].ttl != ECHO_TTL_EXPLICIT_MS ||
+             now - g_echo[j].t >= ECHO_FRESH_MS))
+          g_echo[j] = g_echo[--echo_n];
+      }
       return false;
     }
+    if (g_debug)
+      fprintf(stderr,
+              "echo-: id=%" PRId64 " age=%" PRId64 "мс ttl=%" PRId64
+              " seq=%" PRIu64 "\n",
+              id, now - g_echo[i].t, g_echo[i].ttl, g_echo[i].seq);
     g_echo[i] = g_echo[--echo_n];
     return true;
   }
   return false;
 }
 
+[[maybe_unused]] static bool echo_consume(int64_t id) {
+  return echo_consume_focused(id, id == g_focus_win);
+}
+
+/* отладка: что лежит в кэше на момент события */
+static void echo_dump(const char *tag) {
+  if (!g_debug || echo_n == 0)
+    return;
+  int64_t now = now_ms();
+  fprintf(stderr, "echo* %s n=%d:", tag, echo_n);
+  for (int i = 0; i < echo_n; i++)
+    fprintf(stderr, " %" PRId64 "(age=%" PRId64 ",ttl=%" PRId64 ")",
+            g_echo[i].id, now - g_echo[i].t, g_echo[i].ttl);
+  fputc('\n', stderr);
+}
+
 /* окно умерло — его эха уже не будет, записи гасим; с конца — по той
    же причине: swap-remove + подряд идущие дубли */
 static void echo_forget(int64_t id) {
+  int before = echo_n;
   for (int i = echo_n - 1; i >= 0; i--)
     if (g_echo[i].id == id)
       g_echo[i] = g_echo[--echo_n];
+  if (g_debug && before != echo_n)
+    fprintf(stderr, "echo-forget: id=%" PRId64 " снято=%d\n", id,
+            before - echo_n);
 }

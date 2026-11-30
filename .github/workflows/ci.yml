@@ -23,9 +23,9 @@ jobs:
       matrix:
         include:
           - name: Release
-            build_type: Release
+            build_type: release
           - name: Debug (ASan/UBSan)
-            build_type: Debug
+            build_type: debug
 
     env:
       CC: clang
@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config libjson-c-dev \
+            meson ninja-build pkg-config libjson-c-dev \
             sway foot jq fonts-dejavu-core wget ca-certificates gnupg \
             wlrctl
           # Ubuntu's clang 18 lacks C23 constexpr; install a recent LLVM.
@@ -57,24 +57,25 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            -DSMS_NATIVE=OFF \
-            -DSMS_E2E=ON
+          args=(--buildtype=${{ matrix.build_type }} -Dnative=false -De2e=true)
+          if [ "${{ matrix.build_type }}" = debug ]; then
+            args+=(-Db_lto=false -Db_sanitize=address,undefined)
+          fi
+          meson setup build --prefix="$PWD/stage" "${args[@]}"
 
       - name: Build
-        run: cmake --build build -j"$(nproc)"
+        run: meson compile -C build -j"$(nproc)"
 
       - name: Unit tests
-        run: ctest --test-dir build -L unit --output-on-failure
+        run: meson test -C build --suite unit --print-errorlogs
 
       - name: E2E tests (headless Sway)
-        run: ctest --test-dir build -L e2e --output-on-failure
+        run: meson test -C build --suite e2e --print-errorlogs
 
       - name: Install smoke test
-        if: matrix.build_type == 'Release'
+        if: matrix.build_type == 'release'
         run: |
-          cmake --install build --prefix "$PWD/stage"
+          meson install -C build --no-rebuild
           test -x stage/bin/sway-mstack
           test -L stage/bin/sway-master-stack
           test -f stage/share/doc/sway-mstack/ARCHITECTURE_en.md

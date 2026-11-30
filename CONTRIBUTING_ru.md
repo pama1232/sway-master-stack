@@ -24,21 +24,22 @@ IPC. Патчи композитора, новые бинды и вторая р
 ## Сборка
 
 ```sh
-CC=clang cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+CC=clang meson setup build --buildtype=release
+meson compile -C build -j
 
 # Для работы над логикой используйте Debug с ASan/UBSan:
-CC=clang cmake -B build-debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-debug -j
+CC=clang meson setup build-debug --buildtype=debug \
+  -Db_lto=false -Db_sanitize=address,undefined
+meson compile -C build-debug -j
 ```
 
-Требования: CMake >= 3.25, clang >= 19 (C23), lld, json-c, pkgconf. Для
-переносимого бинарника добавьте `-DSMS_NATIVE=OFF`.
+Требования: Meson >= 1.3, Ninja, clang >= 19 (C23), lld, json-c, pkgconf. Для
+переносимого бинарника добавьте `-Dnative=false` в `meson setup`.
 
 ## Структура исходников
 
 Демон остаётся **одним translation unit**. `src/main.c` включает `src/sms.h`
-и фрагменты `src/parts/*.inc` в порядке объявлений. CMake компилирует только
+и фрагменты `src/parts/*.inc` в порядке объявлений. Meson компилирует только
 `src/main.c`.
 
 - Новый код кладите в подходящий фрагмент `src/parts/`.
@@ -53,7 +54,7 @@ cmake --build build-debug -j
 
 ## Стиль кода
 
-- **C23**, без GNU-расширений (`CMAKE_C_EXTENSIONS OFF`).
+- **C23**, без GNU-расширений (`c_std=c23`).
 - Отступ 2 пробела, ширина 80 колонок.
 - `nullptr`, `bool`, `constexpr`, `[[nodiscard]]` как в существующем коде.
 - **Комментарии в `src/` на русском.** Не переводите их на английский и не
@@ -71,8 +72,8 @@ cmake --build build-debug -j
 
 ```sh
 # Unit (Release и Debug)
-ctest --test-dir build --output-on-failure
-ctest --test-dir build-debug --output-on-failure
+meson test -C build --suite unit --print-errorlogs
+meson test -C build-debug --suite unit --print-errorlogs
 
 # E2E в приватной headless-сессии Sway
 tests/e2e/run.sh
@@ -109,7 +110,7 @@ user stays on the emptied workspace.
 ## Pull request
 
 - [ ] Сборка Release и Debug проходит без предупреждений.
-- [ ] `ctest` (unit) зелёный в обеих конфигурациях.
+- [ ] `meson test` (unit) зелёный в обеих конфигурациях.
 - [ ] `tests/e2e/run.sh` зелёный; новые сценарии добавлены при изменении
   поведения.
 - [ ] `CHANGELOG.md` обновлён для пользовательских изменений.

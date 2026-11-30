@@ -153,7 +153,7 @@ def main():
 
     left, right = [], []
     for i in range(cycles):
-        ipc.command('[app_id="%s"] focus' % target)
+        ipc.command('[app_id="^%s$"] focus' % target)
         old = master_app(find_ws(ipc.get_tree()))
         ipc.command("move left")
         dt, new = wait_master(ipc, old)
@@ -161,7 +161,7 @@ def main():
         if new != target:
             raise RuntimeError("zoom left: master=%r, want %r" % (new, target))
 
-        ipc.command('[app_id="%s"] focus' % target)
+        ipc.command('[app_id="^%s$"] focus' % target)
         old = master_app(find_ws(ipc.get_tree()))
         ipc.command("move right")
         dt, new = wait_master(ipc, old)

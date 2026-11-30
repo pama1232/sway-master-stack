@@ -1,7 +1,7 @@
 # sway-mstack
 
 [![CI](https://github.com/pama1232/sway-master-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/pama1232/sway-master-stack/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](https://github.com/pama1232/sway-master-stack/releases/tag/v2.2.0)
+[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)](https://github.com/pama1232/sway-master-stack/releases/tag/v2.3.0)
 [![Standard](https://img.shields.io/badge/C23-ISO%2FIEC%209899%3A2024-00599C.svg)](https://en.wikipedia.org/wiki/C23_(C_standard_revision))
 [![Platform](https://img.shields.io/badge/Sway%20%7C%20SwayFX-orange.svg)](https://swaywm.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -45,10 +45,38 @@ keybindings.
 
 ### Features
 
-- Automatic master/stack layout on every workspace. The first window becomes the
-  master; each new window joins the stack.
+- Automatic master/stack layout on every workspace. The newest window becomes
+  the master immediately; the previous master joins the top of the stack.
+  Floating windows that become tiled are promoted the same way.
 - Zoom with standard bindings. `move left` promotes a stacked window to master;
-  `move right` returns it.
+  `move right` on the master first restores a remembered zoom (`_p`) by
+  swapping it back with its partner. Without that memory it swaps the master
+  with the stack top, exactly like stock Sway. Only a lone master falls back to
+  the native move and can travel to the output on the right. On a stacked
+  window `move right` moves it to the right output when one exists, otherwise
+  zooms it to master.
+- Mouse drag keeps the layout. Dropping a window on the left edge of the master
+  makes it the master; dropping to the right of the master puts it on top of
+  the stack; dropping on the right or bottom edge of the stack puts it at the
+  bottom; dropping onto another stack window swaps their places. A real drag is
+  recognised by the stale `rect` in `window::move`, and the table is rebuilt in
+  native DFS order without an intermediate full-width frame.
+- Standard `move up`/`move down`/`move right` bindings are intercepted at
+  runtime: the daemon reads `GET_CONFIG`, temporarily replaces only the
+  effective top-level binds whose command is exactly `move up`/`move down`/
+  `move right`, and restores them on exit. The user config is never modified.
+  On a canonical master `move up`/`move down` becomes a single swap with the
+  stack top/bottom, so Sway does not show an intermediate full-width frame;
+  `move right` restores `_p` directly or swaps the master with the stack top,
+  without a native move. Other windows fall back to the native move.
+- Fullscreen windows are left out of moves and retiles. A window spawned during
+  fullscreen is queued and promoted when the last fullscreen exits. If a new
+  client asks for fullscreen while the spawn swap is still in flight, the
+  daemon detects Sway dropping or transferring the flag and restores it on the
+  newcomer once.
+- Survives Sway reloads. An `exec_always` line that kills and immediately
+  restarts the daemon no longer leaves the session without a daemon: startup
+  waits briefly for the old instance to release its lock.
 - No compositor patch, plugin, custom Sway build or config file.
 - Layout changes are sent as one IPC batch, usually without a `get_tree` round
   trip.
@@ -56,7 +84,9 @@ keybindings.
   read from the event stream before a new window is touched.
 - Works well with multiple monitors. The daemon was designed and tested with
   several outputs. Windows stay on their output when the master closes, and
-  focus stays on the workspace.
+  focus stays on the workspace. After a master is dragged to another output, a
+  newcomer still appears on the focused workspace: the spawn snapshot is
+  validated against the live tree before it is used.
 - When only one stacked window remains, the workspace returns to a horizontal
   master/stack instead of leaving a lone vertical container.
 - About 2–3 MB RSS in a release build. While idle, the center-drop watchdog
@@ -64,19 +94,20 @@ keybindings.
   changed: with five windows that is about 0.1% of one core in a Debug build
   with logging, and practically 0 in Release. Without a pending swap it
   sends no commands. Clean under AddressSanitizer and UndefinedBehaviorSanitizer.
-- 366 unit checks and 12 E2E scenarios (113 checks), run in CI in Release and
+- 609 unit checks and 25 E2E scenarios (317 checks), run in CI in Release and
   Debug.
 
 ### Install
 
-No package yet. The build is small and takes under a minute.
+No package yet. The build is small and takes a couple of seconds on a
+typical machine.
 
-Requirements: clang >= 19 (C23), CMake >= 3.25, lld, json-c, pkgconf.
+Requirements: clang >= 19 (C23), Meson >= 1.3, Ninja, lld, json-c, pkgconf.
 
 Arch Linux:
 
 ```sh
-sudo pacman -S --needed clang lld cmake json-c pkgconf
+sudo pacman -S --needed clang lld meson ninja json-c pkgconf
 ```
 
 Ubuntu 24.04 ships clang 18, which lacks C23 `constexpr`. Install clang 19 or
@@ -88,16 +119,16 @@ Build and install:
 git clone https://github.com/pama1232/sway-master-stack.git
 cd sway-master-stack
 
-CC=clang cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-sudo cmake --install build
+CC=clang meson setup build --buildtype=release
+meson compile -C build
+sudo meson install -C build
 ```
 
-`cmake --install` also creates the `sway-master-stack` compatibility symlink.
+`meson install` also creates the `sway-master-stack` compatibility symlink.
 The canonical binary is `sway-mstack`.
 
 For a portable x86-64 binary that is not tied to the build host CPU, add
-`-DSMS_NATIVE=OFF`.
+`-Dnative=false` to `meson setup`.
 
 If you want to maintain an AUR or distro package, open an issue.
 
@@ -154,9 +185,11 @@ partner.
 ### Scope
 
 One layout, one process, Sway IPC only. No compositor patches, no plugin API, no
-new keybindings, no runtime layout switching. This is a design choice, not a
-missing feature. If you need grid, spiral or monocle layouts, use a tool that
-provides them.
+runtime layout switching. The user does not need new keybindings: standard
+`move up`/`move down`/`move right` binds are replaced at runtime and restored
+on exit, so the config file stays untouched. This is a design choice, not a
+missing feature. If
+you need grid, spiral or monocle layouts, use a tool that provides them.
 
 ### How it compares
 
@@ -176,7 +209,7 @@ provides them.
 
 ```sh
 # Unit tests (Release)
-ctest --test-dir build --output-on-failure
+meson test -C build --suite unit --print-errorlogs
 
 # E2E: a private headless Sway per scenario
 tests/e2e/run.sh
@@ -187,7 +220,7 @@ AddressSanitizer and UndefinedBehaviorSanitizer. The E2E suite starts its own
 headless Sway with an isolated `XDG_RUNTIME_DIR`, socket and lock, so your live
 session is not touched. See [tests/README.md](tests/README.md).
 
-The daemon is one translation unit. CMake compiles only `src/main.c`, which
+The daemon is one translation unit. Meson compiles only `src/main.c`, which
 includes `src/sms.h` and ten fragments in `src/parts/`. The split is for
 navigation and does not change code generation. Start with
 [ARCHITECTURE_en.md](ARCHITECTURE_en.md) for the state model and event pipeline,
@@ -226,10 +259,38 @@ Master/stack для Sway в стиле dwm, реализованный как н
 
 ### Возможности
 
-- Автоматическая раскладка master/stack на каждом воркспейсе. Первое окно
-  становится мастером, каждое новое уходит в стопку.
+- Автоматическая раскладка master/stack на каждом воркспейсе. Новое окно
+  сразу становится мастером, прежний мастер уходит наверх стопки. Плавающее
+  окно, ставшее тайловым, промоутируется так же.
 - Зум штатными биндами. `move left` поднимает окно из стопки в мастер,
-  `move right` возвращает его обратно.
+  `move right` на мастере сначала возвращает запомненный зум (`_p`) прямым
+  swap'ом с партнёром. Без этой памяти мастер меняется с вершиной стопки —
+  ровно как в нативном Sway. Только одинокий мастер уходит нативным move и
+  может переехать на правый выход. На окне стопки `move right` отправляет
+  его на правый выход, если тот есть, иначе зумит в мастер.
+- Мышью раскладка сохраняется. Бросок на левый край мастера делает окно
+  мастером; правее мастера — ставит наверх стопки; на правый или нижний край
+  стопки — в её дно; на центр другого окна стопки — меняет их местами.
+  Настоящий бросок демон отличает по устаревшему `rect` в `window::move` и
+  пересобирает стол в нативном DFS-порядке без промежуточного полноширинного
+  кадра.
+- Штатные бинды `move up`/`move down`/`move right` перехватываются в runtime:
+  демон читает `GET_CONFIG`, временно подменяет только эффективные
+  top-level-бинды с командой ровно `move up`/`move down`/`move right` и
+  возвращает их при выходе. Конфиг пользователя не меняется. На каноническом
+  мастере `move up`/`move down` становится одним swap мастера с
+  вершиной/дном стопки — Sway не показывает промежуточный кадр с
+  полноширинными полосами; `move right` напрямую возвращает `_p` или меняет
+  мастера с вершиной стопки, без нативного move. Остальные окна идут нативным
+  fallback'ом.
+- Fullscreen-окна не участвуют в перемещениях и ретайле. Окно, спавненное во
+  время fullscreen, ставится в очередь и промоутируется после выхода из
+  последнего fullscreen. Если новый клиент просит fullscreen, пока swap спавна
+  ещё в полёте, демон замечает, что Sway сбросил или перенёс флаг, и один раз
+  возвращает его новичку.
+- Переживает reload Sway. Если `exec_always` убивает и сразу запускает
+  демон заново, сессия не остаётся без демона: старт ждёт, пока прежний
+  экземпляр отпустит блокировку.
 - Без патча композитора, плагина, кастомной сборки Sway и конфигурационного
   файла.
 - Изменения раскладки уходят одной IPC-пачкой, обычно без обратного `get_tree`.
@@ -237,7 +298,9 @@ Master/stack для Sway в стиле dwm, реализованный как н
   потока событий до того, как демон тронет новое окно.
 - Отлично работает с несколькими мониторами. Демон проектировался и
   тестировался под несколько выходов. Окна остаются на своём выходе при закрытии
-  мастера, а фокус не перескакивает на другой монитор.
+  мастера, а фокус не перескакивает на другой монитор. После броска мастера на
+  другой выход новичок всё равно появляется на сфокусированном столе: снимок
+  спавна сверяется с живым деревом до применения.
 - Если в стопке осталось одно окно, воркспейс возвращается к горизонтальной
   раскладке, а не оставляет одинокий вертикальный контейнер.
 - Около 2–3 МБ RSS в релизной сборке. В простое watchdog свапа центра
@@ -245,19 +308,20 @@ Master/stack для Sway в стиле dwm, реализованный как н
   изменился: на пяти окнах это около 0.1% одного ядра в Debug с
   логированием и практически 0 в Release. Без свапа он не отправляет
   команд. Чисто под AddressSanitizer и UndefinedBehaviorSanitizer.
-- 366 unit-проверок и 12 E2E-сценариев (113 проверок), в CI на каждый
+- 609 unit-проверок и 25 E2E-сценариев (317 проверок), в CI на каждый
   push, в Release и Debug.
 
 ### Установка
 
-Пакета пока нет. Сборка небольшая и занимает меньше минуты.
+Пакета пока нет. Сборка небольшая и занимает пару секунд на среднем
+компьютере.
 
-Зависимости: clang >= 19 (C23), CMake >= 3.25, lld, json-c, pkgconf.
+Зависимости: clang >= 19 (C23), Meson >= 1.3, Ninja, lld, json-c, pkgconf.
 
 Arch Linux:
 
 ```sh
-sudo pacman -S --needed clang lld cmake json-c pkgconf
+sudo pacman -S --needed clang lld meson ninja json-c pkgconf
 ```
 
 В Ubuntu 24.04 пакетный clang 18, в нём нет C23 `constexpr`. Поставьте clang 19
@@ -269,16 +333,16 @@ sudo pacman -S --needed clang lld cmake json-c pkgconf
 git clone https://github.com/pama1232/sway-master-stack.git
 cd sway-master-stack
 
-CC=clang cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-sudo cmake --install build
+CC=clang meson setup build --buildtype=release
+meson compile -C build
+sudo meson install -C build
 ```
 
-`cmake --install` также создаёт совместимую ссылку `sway-master-stack`. Основное
+`meson install` также создаёт совместимую ссылку `sway-master-stack`. Основное
 имя бинарника: `sway-mstack`.
 
 Для переносимого x86-64-бинарника, не привязанного к CPU сборочной машины,
-добавьте `-DSMS_NATIVE=OFF`.
+добавьте `-Dnative=false` в `meson setup`.
 
 Если хотите поддерживать пакет в AUR или дистрибутиве, откройте issue.
 
@@ -356,7 +420,7 @@ Sway у демона нет. Источник истины: само дерев�
 
 ```sh
 # Unit-тесты (Release)
-ctest --test-dir build --output-on-failure
+meson test -C build --suite unit --print-errorlogs
 
 # E2E: приватная headless-сессия Sway на каждый сценарий
 tests/e2e/run.sh
@@ -367,7 +431,7 @@ Unit-тесты: обычный C без фреймворка. В Debug они �
 `XDG_RUNTIME_DIR`, сокетом и lock-файлом, поэтому живая сессия не затрагивается.
 Подробности в [tests/README.md](tests/README.md).
 
-Демон остаётся одним translation unit. CMake собирает только `src/main.c`,
+Демон остаётся одним translation unit. Meson собирает только `src/main.c`,
 который включает `src/sms.h` и десять фрагментов в `src/parts/`. Разбиение нужно
 для навигации и не меняет кодогенерацию. Начните с
 [ARCHITECTURE_ru.md](ARCHITECTURE_ru.md): там модель состояния и конвейер

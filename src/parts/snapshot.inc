@@ -29,6 +29,9 @@ typedef struct {
   int64_t moved;    /* окно от window::move; 0 = нет */
   int64_t died_ws;  /* ws, где умер держатель _m; 0 = нет */
   int64_t died_win; /* умерший держатель _m (для фокуса); 0 = нет */
+  bool dfs_order;   /* канонизировать по нативному DFS-порядку */
+  bool ev_rect;     /* rect из window::move пригоден для сверки */
+  int64_t ev_x, ev_y, ev_w, ev_h; /* rect окна в событии move */
 } Act;
 
 static const Act ACT_NONE = {
@@ -48,6 +51,7 @@ typedef struct {
   int64_t master;           /* мастер (для слепого спавна) */
   int64_t partner;          /* держатель _p<ws>, -1 = памяти нет */
   bool flat;                /* мастер — прямой ребёнок ws (слепой спавн) */
+  bool stack_flat;          /* n == 2 и стопка без обёртки (parent[1] == ws) */
   int n;                    /* окон в стопке */
   int64_t stack[TILED_MAX]; /* порядок стопки сверху вниз */
   uint64_t tick;            /* LRU по ЧТЕНИЯМ */
@@ -67,6 +71,16 @@ static Snap *snap_get(int64_t ws) {
   return nullptr;
 }
 
+/* Проверка наличия снимка без сдвига LRU (для watchdog). */
+static const Snap *snap_peek(int64_t ws) {
+  if (ws <= 0)
+    return nullptr;
+  for (int i = 0; i < WS_SNAP; i++)
+    if (g_snap[i].ws == ws)
+      return &g_snap[i];
+  return nullptr;
+}
+
 static void snap_evict(int64_t ws) {
   if (ws <= 0)
     return;
@@ -76,6 +90,45 @@ static void snap_evict(int64_t ws) {
       return;
     }
 }
+
+/* Fullscreen несовместим со слепыми путями: пока он активен, ни один
+   снимок не должен переживать событие, иначе spawn/death/close
+   отправят swap/move с окном, которое Sway считает fullscreen. */
+static void snap_evict_all(void) {
+  for (int i = 0; i < WS_SNAP; i++)
+    g_snap[i].ws = 0;
+}
+
+/* ── Активные fullscreen-окна. Пока хотя бы одно живо, слепые пути
+   молчат: Sway переносит fullscreen_mode при swap, а снимок стола
+   этого не отражает. ── */
+
+#define FS_MAX 16
+static int64_t g_fs_ids[FS_MAX];
+static int g_fs_n = 0;
+
+static bool fs_has(int64_t cid) {
+  for (int i = 0; i < g_fs_n; i++)
+    if (g_fs_ids[i] == cid)
+      return true;
+  return false;
+}
+
+static void fs_add(int64_t cid) {
+  if (cid <= 0 || fs_has(cid) || g_fs_n >= FS_MAX)
+    return;
+  g_fs_ids[g_fs_n++] = cid;
+}
+
+static void fs_del(int64_t cid) {
+  for (int i = 0; i < g_fs_n; i++)
+    if (g_fs_ids[i] == cid) {
+      g_fs_ids[i] = g_fs_ids[--g_fs_n];
+      return;
+    }
+}
+
+static bool fs_any(void) { return g_fs_n > 0; }
 
 /* name_len передаётся явно: длина уже известна (json_object_get_string_len)
    или из strlen в вызывающем — не делаем strlen второй раз */
@@ -112,6 +165,7 @@ static void snap_store(int64_t ws, const char *name, size_t name_len,
   s->master = master;
   s->partner = -1; /* неизвестен: snap_store_tiles уточнит из Tiled */
   s->flat = false;
+  s->stack_flat = false;
   s->n = n;
   if (n > 0)
     memcpy(s->stack, stack, (size_t)n * sizeof stack[0]);
@@ -131,8 +185,9 @@ static void snap_store_tiles(int64_t wid, json_object *ws, const Tiled *t) {
   }
   snap_store(wid, wsname, wsname_len, t->id[0], &t->id[1], t->n - 1);
   /* _pN ставится только нашими структурными пачками (они гасят
-     снимок), поэтому здесь partner точен: слепые spawn/death могут
-     не тратить команду unmark, когда памяти на столе нет. */
+     снимок), а retile_ws, отправивший unmark _p, обнуляет t.partner_id —
+     значит, здесь partner всегда отражает реальную память стола:
+     слепые spawn/death могут не тратить команду unmark, когда её нет. */
   Snap *s = snap_get(wid);
   if (s != nullptr) {
     s->partner = t->partner_id;
@@ -141,7 +196,42 @@ static void snap_store_tiles(int64_t wid, json_object *ws, const Tiled *t) {
        (уход мастера в скретчпад и т.п.) ловит новичка внутрь,
        и слепая пачка только усугубляет вложенность. */
     s->flat = (t->n > 0 && t->parent[0] == ws);
+    s->stack_flat = (t->n == 2 && t->parent[1] == ws);
   }
+}
+
+/* Снимок всё ещё описывает этот стол? После drag мастера на другой
+   выход метка _m уезжает вместе с окном, а снимок источника остаётся
+   прежним. Слепой spawn в таком состоянии свапнул бы новичка с чужим
+   мастером и увёл его на второй выход. Сверяем держателя _m, его
+   родителя и относительный порядок стопки по свежему Tiled.
+   `ignore` — новичок: window::new приходит уже после вставки в дерево,
+   поэтому его слота в снимке нет; остальные окна должны идти ровно в
+   прежнем порядке. Не совпало — честный ретайл. */
+[[nodiscard]] static bool snap_matches_tiled(const Snap *e, const Tiled *t,
+                                             json_object *ws, int64_t ignore) {
+  if (e == nullptr || t == nullptr || e->master <= 0)
+    return false;
+  if (t->master_id != e->master)
+    return false;
+  int mi = -1;
+  for (int i = 0; i < t->n; i++)
+    if (t->id[i] == e->master) {
+      mi = i;
+      break;
+    }
+  if (mi < 0 || t->parent[mi] != ws)
+    return false;
+  int si = 0;
+  for (int i = 0; i < t->n; i++) {
+    int64_t id = t->id[i];
+    if (id == e->master || id == ignore)
+      continue;
+    if (si >= e->n || id != e->stack[si])
+      return false;
+    si++;
+  }
+  return si == e->n;
 }
 
 /* ws, на котором умер держатель _m — из marks закрытого окна; 0 = нет.
@@ -157,21 +247,47 @@ static int64_t dead_master_ws(json_object *con, int64_t cid) {
   for (size_t i = 0; i < cnt; i++) {
     json_object *m = json_object_array_get_idx(marks, i);
     const char *s = m != nullptr ? json_object_get_string(m) : nullptr;
-    if (s != nullptr && s[0] == '_' && s[1] == 'm') {
-      int64_t v = strtoll(s + 2, nullptr, 10);
-      if (v > 0) {
-        Snap *sn = snap_get(v);
-        if (sn != nullptr && sn->master == cid)
-          return v;
-        if (first == 0)
-          first = v;
-      }
+    char kind = 0;
+    int64_t v = 0;
+    if (parse_daemon_mark(s, &kind, &v) && kind == 'm') {
+      Snap *sn = snap_get(v);
+      if (sn != nullptr && sn->master == cid)
+        return v;
+      if (first == 0)
+        first = v;
     }
   }
   return first;
 }
 
-/* ── Есть ли выход заметно правее того, на котором стоит ws.
+/* Есть ли в поддереве ws тайл с чужой мастер-меткой _m<other_ws>:
+   признак кросс-мониторного center-drop, после которого оба стола
+   потеряли свою _m и требуют пересчёта в watchdog. */
+static bool has_foreign_master_mark(json_object *n, int64_t wid) {
+  json_object *marks = jarr(n, "marks");
+  if (marks != nullptr) {
+    size_t mc = json_object_array_length(marks);
+    for (size_t mi = 0; mi < mc; mi++) {
+      json_object *m = json_object_array_get_idx(marks, mi);
+      const char *s = m != nullptr ? json_object_get_string(m) : nullptr;
+      char kind = 0;
+      int64_t mw = 0;
+      if (parse_daemon_mark(s, &kind, &mw) && kind == 'm' && mw != wid)
+        return true;
+    }
+  }
+  json_object *nodes = jarr(n, "nodes");
+  if (nodes == nullptr)
+    return false;
+  size_t cnt = json_object_array_length(nodes);
+  for (size_t i = 0; i < cnt; i++)
+    if (has_foreign_master_mark(json_object_array_get_idx(nodes, i), wid))
+      return true;
+  return false;
+}
+
+/* ── Есть ли выход заметно правее того, на котором стоит ws (с
+   перекрытием по вертикали, если известна высота).
    Нужно ветке «move right из стопки»: с соседним выходом Sway после
    второго move right уносит окно туда, без него — оставляет плоский
    ряд на том же столе. Выходы лежат в корне дерева (type=output),
@@ -198,7 +314,9 @@ static bool output_right_of(json_object *root, json_object *ws) {
   if (cr == nullptr)
     return false;
   int64_t cx = jint(cr, "x");
+  int64_t cy = jint(cr, "y");
   int64_t cw = jint(cr, "width");
+  int64_t ch = jint(cr, "height");
   if (cw <= 0)
     return false;
   for (size_t i = 0; i < cnt; i++) {
@@ -211,7 +329,12 @@ static bool output_right_of(json_object *root, json_object *ws) {
     json_object *r = jget(o, "rect");
     if (r == nullptr)
       continue;
-    if (jint(r, "width") > 0 && jint(r, "x") >= cx + cw / 2)
+    int64_t rx = jint(r, "x");
+    int64_t ry = jint(r, "y");
+    int64_t rw = jint(r, "width");
+    int64_t rh = jint(r, "height");
+    if (rw > 0 && rx >= cx + cw / 2 &&
+        (ch <= 0 || rh <= 0 || (ry < cy + ch && ry + rh > cy)))
       return true;
   }
   return false;

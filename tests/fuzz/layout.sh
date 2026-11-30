@@ -4,7 +4,9 @@
 # которые не покрывают детерминированные E2E-сценарии.
 #
 # Запуск: tests/fuzz/layout.sh [итерации] [seed]
-#   FUZZ_WORK=...  каталог логов (по умолчанию mktemp)
+#   FUZZ_WORK=...    каталог логов (по умолчанию mktemp)
+#   FUZZ_SETTLE=...  дополнительная пауза на итерацию (0 = только
+#                    ожидание тишины событий демона)
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,6 +18,7 @@ export E2E_SETTLE=0.0
 export E2E_WORK=${FUZZ_WORK:-${E2E_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/sms-fuzz.XXXXXX")}}
 ITERS=${1:-60}
 SEED=${2:-1}
+FUZZ_SETTLE=${FUZZ_SETTLE:-0.0}
 case $ITERS in '' | *[!0-9]*)
   printf 'fuzz: итерации должны быть целым числом, получено "%s"\n' "$ITERS" >&2
   exit 2
@@ -51,10 +54,28 @@ wait_leaves() {
     [ "$(e2e_leaf_count)" -eq "$want" ] && return 0
     sleep 0.05
   done
-  return 0
+  return 1
 }
 
 alive_apps() { e2e_leaf_apps; }
+
+# Ждём, пока поток событий демона утихнет: число строк "ev:" (не
+# watchdog-ных "tree:") не растёт несколько опросов подряд. Заменяет
+# фиксированный sleep на каждой итерации — главный тормоз fuzz.
+settle_quiet() {
+  local last=-1 stable=0 k n
+  for ((k = 0; k < 100; k++)); do
+    n=$(grep -c '^ev' "$E2E_DAEMON_LOG" 2>/dev/null)
+    if [ "${n:-0}" -eq "$last" ]; then
+      stable=$((stable + 1))
+      [ "$stable" -ge 4 ] && return 0
+    else
+      stable=0
+      last=${n:-0}
+    fi
+    sleep 0.02
+  done
+}
 
 dump_state() {
   echo "--- ws tree ---"
@@ -63,23 +84,37 @@ dump_state() {
   tail -80 "$E2E_DAEMON_LOG"
 }
 
-check_layout() {
-  local label=$1 ws id layout leaves master
+# Проба канона по одному чтению дерева. Без side effects: fuzz
+# повторяет её, пока демон догоняет события. Результат в ERR/SOFT_MSG.
+ERR=""
+SOFT_MSG=""
+LEAVES=0
+
+layout_probe() {
+  local ws id layout leaves master
+  ERR=""
+  SOFT_MSG=""
   ws=$(e2e_ws_json)
   [ -n "$ws" ] || return 0
   id=$(jq -r '.id' <<<"$ws")
   layout=$(jq -r '.layout' <<<"$ws")
-  leaves=$(e2e_leaf_count)
-  CHECKS=$((CHECKS + 1))
+  # Листья считаем из уже прочитанного ws-JSON: второй GET_TREE на
+  # итерацию не нужен.
+  leaves=$(jq '[.. | objects
+     | select(.type? == "con"
+              and (((.nodes? // []) | length) == 0)
+              and ((((.floating? // "auto_off") | test("_on$")) | not))
+              and ((.scratchpad_state? // "none") == "none"))]
+     | length' <<<"$ws" 2>/dev/null)
+  LEAVES=${leaves:-0}
   master=$(jq -r --arg m "_m$id" '
     [.. | objects | select(.type? == "con" and any(.marks[]?; . == $m))] | first // empty
     | if . == null or . == "" then "" else (.app_id // "?") end' <<<"$ws")
   local ntop
   ntop=$(jq -r '.nodes | length' <<<"$ws")
-  local err="" soft=""
-  if [ "$leaves" -ge 2 ]; then
-    [ "$layout" = "splith" ] || err="ws layout=$layout (want splith)"
-    if [ -z "$err" ]; then
+  if [ "$LEAVES" -ge 2 ]; then
+    [ "$layout" = "splith" ] || ERR="ws layout=$layout (want splith)"
+    if [ -z "$ERR" ]; then
       local top0app top0x top0w top0layout top1layout top1x top1w top1kids
       local totalw top0pct
       top0app=$(jq -r '.nodes[0].app_id // "container"' <<<"$ws")
@@ -90,41 +125,47 @@ check_layout() {
       top1x=$(jq -r '.nodes[1].rect.x // -1' <<<"$ws")
       top1w=$(jq -r '.nodes[1].rect.width // 0' <<<"$ws")
       top1kids=$(jq -r '.nodes[1].nodes | length' <<<"$ws")
-      [ "$ntop" = "2" ] || err="top-level nodes=$ntop (want 2)"
-      [ -z "$err" ] && [ -z "$master" ] && err="no _m$id mark"
-      [ -z "$err" ] && [ "$master" != "$top0app" ] && err="master=$master but nodes[0]=$top0app"
-      [ -z "$err" ] && [ "$top0x" -gt 2 ] && err="master x=$top0x"
-      [ -z "$err" ] && [ "$top0layout" != "none" ] && err="master wrapped in '$top0layout'"
+      [ "$ntop" = "2" ] || ERR="top-level nodes=$ntop (want 2)"
+      [ -z "$ERR" ] && [ -z "$master" ] && ERR="no _m$id mark"
+      [ -z "$ERR" ] && [ "$master" != "$top0app" ] &&
+        ERR="master=$master but nodes[0]=$top0app"
+      [ -z "$ERR" ] && [ "$top0x" -gt 2 ] && ERR="master x=$top0x"
+      [ -z "$ERR" ] && [ "$top0layout" != "none" ] &&
+        ERR="master wrapped in '$top0layout'"
       # Допуск как у демона: MASTER_PCT ± 3% (целочисленный процент,
       # как в proportions_ok), а не «идеальные» 704 px.
       totalw=$((top0w + top1w))
       top0pct=$((totalw > 0 ? top0w * 100 / totalw : 0))
-      [ -z "$err" ] && { [ "$top0pct" -lt 52 ] || [ "$top0pct" -gt 58 ]; } &&
-        err="master share=${top0pct}% (${top0w}px of ${totalw})"
-      [ -z "$err" ] && { [ "$top1x" -lt $((top0w - 2)) ] || [ "$top1x" -gt $((top0w + 2)) ]; } &&
-        err="stack x=$top1x (master ends at $top0w)"
-      [ -z "$err" ] && { [ "$top1w" -lt $((totalw - top0w - 2)) ] ||
+      [ -z "$ERR" ] && { [ "$top0pct" -lt 52 ] || [ "$top0pct" -gt 58 ]; } &&
+        ERR="master share=${top0pct}% (${top0w}px of ${totalw})"
+      [ -z "$ERR" ] && { [ "$top1x" -lt $((top0w - 2)) ] || [ "$top1x" -gt $((top0w + 2)) ]; } &&
+        ERR="stack x=$top1x (master ends at $top0w)"
+      [ -z "$ERR" ] && { [ "$top1w" -lt $((totalw - top0w - 2)) ] ||
         [ "$top1w" -gt $((totalw - top0w + 2)) ]; } &&
-        err="stack width=$top1w (want $((totalw - top0w)))"
-      if [ -z "$err" ]; then
-        if [ "$leaves" -eq 2 ]; then
+        ERR="stack width=$top1w (want $((totalw - top0w)))"
+      if [ -z "$ERR" ]; then
+        if [ "$LEAVES" -eq 2 ]; then
           # Канон n=2 плоский: оба окна — прямые соседи, обёртки нет.
-          [ "$top1layout" = "none" ] || err="n=2 stack layout=$top1layout (want none)"
-          [ -z "$err" ] && [ "$top1kids" -ne 0 ] &&
-            err="n=2 stack wrapped ($top1kids kids)"
+          [ "$top1layout" = "none" ] || ERR="n=2 stack layout=$top1layout (want none)"
+          [ -z "$ERR" ] && [ "$top1kids" -ne 0 ] &&
+            ERR="n=2 stack wrapped ($top1kids kids)"
         else
-          [ "$top1layout" = "missing" ] && err="no stack container at nodes[1]"
-          [ -z "$err" ] && [ "$top1kids" -lt 2 ] &&
-            err="stack container has $top1kids kids (want >=2)"
-          if [ -z "$err" ]; then
+          [ "$top1layout" = "missing" ] && ERR="no stack container at nodes[1]"
+          [ -z "$ERR" ] && [ "$top1kids" -lt 2 ] &&
+            ERR="stack container has $top1kids kids (want >=2)"
+          if [ -z "$ERR" ]; then
+            # splitv/tabbed/stacked — допустимые раскладки стопки, их
+            # выбирает сам пользователь. splith — дрейф: демон чинит его
+            # watchdog'ом (тик 100 мс), поэтому пробе даём время дождаться
+            # починки, а не ловим промежуточный кадр.
             case $top1layout in
               splitv|tabbed|stacked) ;;
-              *) soft="stack layout=$top1layout" ;;
+              *) SOFT_MSG="stack layout=$top1layout" ;;
             esac
           fi
         fi
       fi
-      if [ -z "$err" ] && [ -z "$soft" ]; then
+      if [ -z "$ERR" ] && [ -z "$SOFT_MSG" ]; then
         local bad
         bad=$(jq -r --arg m "_m$id" --argjson x "$top1x" '
           [.nodes[1] | .. | objects
@@ -134,23 +175,37 @@ check_layout() {
            | select(any(.marks[]?; . == $m) | not)
            | select(((.rect.x - $x) | if . < 0 then -. else . end) > 2)
            | .app_id] | join(" ")' <<<"$ws")
-        [ -n "$bad" ] && err="stack leaves off-column: $bad"
+        [ -n "$bad" ] && ERR="stack leaves off-column: $bad"
       fi
     fi
-  elif [ "$leaves" = "1" ]; then
-    [ "$layout" = "splith" ] || err="ws layout=$layout (want splith) for n=1"
-    [ -z "$err" ] && [ -z "$master" ] && err="no _m$id mark for n=1"
+  elif [ "$LEAVES" = "1" ]; then
+    [ "$layout" = "splith" ] || ERR="ws layout=$layout (want splith) for n=1"
+    [ -z "$ERR" ] && [ -z "$master" ] && ERR="no _m$id mark for n=1"
   fi
-  if [ -n "$err" ]; then
+  [ -n "$ERR" ] && return 1
+  return 0
+}
+
+# Даём демону дочитать события и повторяем пробу: фиксированный sleep
+# на каждой итерации был главным тормозом fuzz.
+check_layout() {
+  local label=$1 attempt
+  for ((attempt = 0; attempt < 10; attempt++)); do
+    layout_probe
+    [ -z "$ERR" ] && [ -z "$SOFT_MSG" ] && break
+    sleep 0.05
+  done
+  CHECKS=$((CHECKS + 1))
+  if [ -n "$ERR" ]; then
     FAILED=$((FAILED + 1))
     echo
-    echo "### FAIL [$label] iter=$i seed=$SEED leaves=$leaves: $err"
+    echo "### FAIL [$label] iter=$i seed=$SEED leaves=$LEAVES: $ERR"
     dump_state
     return 1
   fi
-  if [ -n "$soft" ]; then
+  if [ -n "$SOFT_MSG" ]; then
     SOFT=$((SOFT + 1))
-    echo "### WARN [$label] iter=$i seed=$SEED leaves=$leaves: $soft"
+    echo "### WARN [$label] iter=$i seed=$SEED leaves=$LEAVES: $SOFT_MSG"
   fi
   return 0
 }
@@ -160,7 +215,7 @@ move_dir() {
   apps=$(alive_apps)
   [ -z "$apps" ] && return 0
   app=$(tr ' ' '\n' <<<"$apps" | shuf -n1)
-  swaymsg "[app_id=\"$app\"] focus" >/dev/null 2>&1 || true
+  swaymsg "[app_id=\"^$app$\"] focus" >/dev/null 2>&1 || true
   sleep 0.03
   swaymsg "move $d" >/dev/null 2>&1 || true
 }
@@ -169,8 +224,11 @@ move_dir() {
 baseline() {
   local i
   for ((i = 0; i < 3; i++)); do raw_spawn >/dev/null; done
-  wait_leaves 3
-  sleep 0.6
+  wait_leaves 3 || {
+    echo "fuzz: baseline: окна не появились"
+    exit 4
+  }
+  settle_quiet
 }
 
 i=0
@@ -184,7 +242,10 @@ for ((i = 1; i <= ITERS; i++)); do
     k=$((1 + RANDOM % 3))
     before=$(e2e_leaf_count)
     for ((j = 0; j < k; j++)); do raw_spawn >/dev/null; done
-    wait_leaves $((before + k))
+    wait_leaves $((before + k)) || {
+      echo "fuzz: спавн: окна не появились (want $((before + k)))"
+      exit 4
+    }
   elif [ "$op" -lt 46 ]; then
     # close a random window (sometimes the master)
     apps=$(alive_apps)
@@ -196,14 +257,18 @@ for ((i = 1; i <= ITERS; i++)); do
         app=$(tr ' ' '\n' <<<"$apps" | shuf -n1)
       fi
       before=$(e2e_leaf_count)
-      swaymsg "[app_id=\"$app\"] kill" >/dev/null 2>&1 || true
-      wait_leaves $((before - 1))
+      swaymsg "[app_id=\"^$app$\"] kill" >/dev/null 2>&1 || true
+      wait_leaves $((before - 1)) || {
+        echo "fuzz: закрытие: окна не исчезли (want $((before - 1))," \
+          "сейчас $(e2e_leaf_count): $(alive_apps))"
+        exit 4
+      }
     fi
   elif [ "$op" -lt 52 ]; then
     # close master and immediately spawn 1..2
     app=$(e2e_master_app)
     if [ -n "$app" ]; then
-      swaymsg "[app_id=\"$app\"] kill" >/dev/null 2>&1 || true
+      swaymsg "[app_id=\"^$app$\"] kill" >/dev/null 2>&1 || true
       k=$((1 + RANDOM % 2))
       for ((j = 0; j < k; j++)); do raw_spawn >/dev/null; done
     fi
@@ -219,7 +284,7 @@ for ((i = 1; i <= ITERS; i++)); do
     apps=$(alive_apps)
     if [ -n "$apps" ]; then
       app=$(tr ' ' '\n' <<<"$apps" | shuf -n1)
-      swaymsg "[app_id=\"$app\"] focus" >/dev/null 2>&1 || true
+      swaymsg "[app_id=\"^$app$\"] focus" >/dev/null 2>&1 || true
       sleep 0.03
       swaymsg 'move scratchpad' >/dev/null 2>&1 || true
       sleep 0.1
@@ -230,7 +295,7 @@ for ((i = 1; i <= ITERS; i++)); do
     apps=$(alive_apps)
     if [ -n "$apps" ]; then
       app=$(tr ' ' '\n' <<<"$apps" | shuf -n1)
-      swaymsg "[app_id=\"$app\"] focus" >/dev/null 2>&1 || true
+      swaymsg "[app_id=\"^$app$\"] focus" >/dev/null 2>&1 || true
       layouts=(splith splitv tabbed stacked)
       swaymsg "layout ${layouts[$((RANDOM % 4))]}" >/dev/null 2>&1 || true
     fi
@@ -239,9 +304,12 @@ for ((i = 1; i <= ITERS; i++)); do
     if [ $((RANDOM % 10)) -lt 3 ]; then
       apps=$(alive_apps)
       for app in $apps; do
-        swaymsg "[app_id=\"$app\"] kill" >/dev/null 2>&1 || true
+        swaymsg "[app_id=\"^$app$\"] kill" >/dev/null 2>&1 || true
       done
-      wait_leaves 0
+      wait_leaves 0 || {
+        echo "fuzz: очистка стола: окна не закрылись"
+        exit 4
+      }
       sleep 0.3
       k=$((1 + RANDOM % 3))
       for ((j = 0; j < k; j++)); do raw_spawn >/dev/null; done
@@ -256,7 +324,10 @@ for ((i = 1; i <= ITERS; i++)); do
   fi
 
   # settle and check
-  sleep 0.55
+  if [ "$FUZZ_SETTLE" != "0.0" ]; then
+    sleep "$FUZZ_SETTLE"
+  fi
+  settle_quiet
   if ! check_layout "iter $i op $op"; then
     echo "fuzz: FAILED at iteration $i (seed $SEED)"
     exit 1

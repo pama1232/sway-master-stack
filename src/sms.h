@@ -10,6 +10,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE 1 /* flock(2) — BSD, вне POSIX */
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -25,6 +26,8 @@
 #include <strings.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
@@ -43,7 +46,7 @@ constexpr int GUARD_MAX = 416; /* критерий: 2 байта на байт �
 constexpr int ONE_MAX =
     GUARD_MAX + 192; /* команда пачки: гвард + con_id + литерал */
 constexpr int FAST_BATCH =
-    ONE_MAX * 6 + 64;              /* слепая пачка — не больше 6 команд */
+    ONE_MAX * 8 + 64;              /* слепая пачка — не больше 8 команд */
 constexpr int RETILE_BATCH = 8192; /* буфер пачки retile_ws */
 constexpr int WATCHDOG_MS =
     100; /* watchdog обмена местами: свап центра не даёт событий */
@@ -54,7 +57,12 @@ constexpr uint32_t IPC_EVENT = 0x80000000u;       /* бит события в т
 constexpr uint32_t EV_WORKSPACE = IPC_EVENT | 0u; /* focus → трекинг стола */
 constexpr uint32_t EV_WINDOW = IPC_EVENT | 3u;
 
-enum { RUN_COMMAND = 0, SUBSCRIBE = 2, GET_TREE = 4 };
+enum {
+  RUN_COMMAND = 0,
+  SUBSCRIBE = 2,
+  GET_TREE = 4,
+  GET_CONFIG = 9,
+};
 
 static bool g_debug = false; /* SMS_DEBUG — фиксируется один раз в main */
 

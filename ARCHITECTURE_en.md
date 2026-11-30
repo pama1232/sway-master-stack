@@ -77,10 +77,12 @@ At startup the daemon:
 2. takes a `flock` on `$XDG_RUNTIME_DIR/sms.lock` (or
    `/tmp/sms-<uid>.lock`) so that a second instance cannot start;
 3. opens **two** UNIX sockets: one for event subscription and one for
-   commands;
+   commands, plus the control socket
+   (`$XDG_RUNTIME_DIR/sway-mstack.sock`, override `SMS_SOCKET`);
 4. subscribes to `window` and `workspace`;
-5. reads the tree, records the focused workspace/window, and performs
-   the initial `retile_all`.
+5. reads the tree, records the focused workspace/window, performs the
+   initial `retile_all`, and installs the runtime interception of the
+   top-level `move up`/`move down`/`move right` binds from `GET_CONFIG`.
 
 After that the `poll()` loop runs: parse an `i3-ipc` frame, dispatch it
 to a handler. Commands and tree requests go through the second socket
@@ -190,9 +192,14 @@ user is still on this workspace.
 ### 4.3. `window::move`
 
 - the event matches an echo record — ignore it;
-- otherwise retile; if the window carried a daemon mark, traverse
-  **all** workspaces: the window may have moved to another output, and
-  the old workspace is left without a master or anchor.
+- otherwise retile. A real mouse drag is recognised by the stale `rect`
+  in the event: its centre lies inside the workspace rect and differs
+  from the live slot by more than 2 px. Drag order is taken from DFS;
+  the special branches (right-drop promotion, old-master displacement)
+  are skipped. A cross-output transfer is not a drag because the event
+  centre is outside the workspace. If the window carried a daemon mark,
+  traverse **all** workspaces: the window may have moved to another
+  output, and the old workspace is left without a master or anchor.
 
 ### 4.4. `window::floating`, `window::focus`, `workspace::focus`
 
@@ -217,9 +224,10 @@ tree and checks the structural invariant: the `_m<ws>` holder is in
 slot 0, the master is a direct child of the workspace, the workspace is
 `splith`; for n=2 both windows are direct siblings, and for n>=3 a stack
 container exists, sits directly under the workspace, and is not `splith`
-(a row of stripes). Any drift is healed by the regular `retile_ws`: 0–3
-commands (re-mark `_m`/`_s`, `split none` for a singleton wrapper,
-`split vertical`, `resize 55 ppt`). A healthy workspace costs one
+(a row of stripes), with `_s` on the stack top. Any drift is healed by
+the regular `retile_ws` in native DFS order: 0–3 commands (re-mark
+`_m`/`_s`, `split none` for a singleton wrapper, `split vertical`,
+`resize 55 ppt`). A healthy workspace costs one
 `GET_TREE` and zero commands; workspaces without `_m` or with a mark on a
 non-slot are left alone. All workspaces are checked, so cross-workspace
 swaps are covered too.
@@ -304,9 +312,33 @@ target the newcomer also carry `tiling` so that a window that has
 already floated is not touched. After the batch, an addressed
 `reconcile` runs for the newcomer's id.
 
+Before the batch the snapshot is validated against the live tree
+(`snap_matches_tiled`): the `_m` holder, its slot, and the relative
+stack order must match. If the master was dragged to another output
+while the snapshot still remembers the old mark, the blind batch would
+take the newcomer with it. On a mismatch the snapshot is dropped and a
+full retile runs with the newcomer promoted, so the newcomer stays on
+the focused workspace.
+
 Special case `n == 0` (the master was alone): after the swap the
 previous master is on the right; the batch immediately sets `_s`,
 `split vertical`, and the proportion, avoiding a second frame.
+
+Promotion does not depend on `_m` already sitting in slot 0: if the
+snapshot lacks the mark or it is on another window, the spawn still
+becomes master — a canonical workspace gets `swap ... with mark _m`, a
+raw one gets `swap ... with con_id` of the first window. A floating
+window that becomes tiled is promoted the same way. During fullscreen
+its id is queued in `promote` and processed after the last fullscreen
+exits; while a fullscreen window exists on the workspace, swaps and
+retiles are skipped.
+
+Spawn race: a client may request fullscreen between sending the blind
+batch and applying it. Sway either drops the flag on the newcomer or
+transfers it to the previous master. The daemon remembers the latest
+spawn and its fullscreen entry time; if an exit arrives within 500 ms,
+it re-enables fullscreen on the newcomer once. Older spawns and
+repeated exits do not trigger this check.
 
 ### 6.2. `death_fast`
 
@@ -326,12 +358,17 @@ The snapshot knows the top of the stack and its size:
 `move left` on a stack window is a zoom. With a snapshot the order is
 known, so a single swap puts the zoomed window in the master slot and
 the removed master in the exact slot of the zoomed window. The `_p`
-memory lets `move right` restore everything.
+memory lets `move right` restore everything with one direct swap with
+the memory holder: the partner returns to master, the removed master
+takes the partner's exact slot, and `_s` moves to the new top. A right
+output does not affect this path.
 
-Without the memory, `move right` on the master is a rotation: the
-neighbor becomes master and the removed master stays at the top of the
-stack. The rotation installs the memory, so a second `move right`
-restores the original order.
+Without the memory, `move right` on a canonical master is a direct swap
+with the stack top — the same semantics as stock Sway. The removed
+master stays at the top of the stack, with no native move and no
+intermediate frame. A right output does not take priority over the
+stack; it remains only for a lone master (n=1), where the native
+fallback runs.
 
 ### 6.4. Multiple outputs
 
@@ -340,6 +377,38 @@ lies noticeably to the right of the current one (`output_right_of`).
 If so, the window moves there as master; if not, the usual
 rotation/zoom happens inside the workspace. On return, `move left`
 puts the previous master at the top of the stack.
+
+The master follows the same rule, but without the native `move right`:
+that path would first pull it into the `splitv` stack (an intermediate
+frame and a false demotion). For a canonical workspace the client gets
+`direct` from the daemon. A master without `_p` swaps with the stack top
+directly, like `move up`; a right output does not affect this. Only a
+lone master (n=1) keeps the native fallback and can travel to the right
+output. With `_p` the daemon restores the zoom by a direct swap with the
+partner, also without a native move. A non-master window, a
+non-canonical workspace, floating windows and n=1 without a direct path
+keep the native fallback.
+
+---
+
+### 6.5. Move-bind interception and the control socket
+
+At startup and after `workspace::reload` the daemon reads `GET_CONFIG`
+and looks for effective top-level `bindsym`/`bindcode` entries whose
+command is exactly `move up`, `move down` or `move right`. `mode`/`bar`
+blocks are skipped, `set $...` variables are expanded, and last-wins
+applies. Matches are replaced at runtime with
+`exec --no-startup-id SMS_SOCKET=<socket> <self> move <dir>`; `move left`
+is not intercepted. The original commands are kept in memory and
+restored on exit; the user config file and `GET_CONFIG` stay unchanged.
+
+The `sway-mstack move <dir>` client connects to the control socket
+(`$XDG_RUNTIME_DIR/sway-mstack.sock`, fallback
+`/tmp/sway-mstack-<uid>.sock`, override `SMS_SOCKET`, mode `0600`). The
+daemon answers `direct` when it performed the move itself, or
+`fallback`; if the daemon is unavailable the client sends the native
+`move <dir>` to Sway IPC itself. This is why a drag or an unrelated
+command is never mistaken for a key press.
 
 ---
 
@@ -399,20 +468,22 @@ tests that include `src/main.c` as a whole.
 | `src/parts/snapshot.inc` | proportions, `Act`, workspace snapshots |
 | `src/parts/retile.inc` | `retile_ws`, `retile_all`, reconcile, center-swap watchdog |
 | `src/parts/spawn.inc` | `spawn_fast`, `death_fast`, verdicts |
+| `src/parts/binds.inc` | `GET_CONFIG` parsing and runtime `move up/down/right` interception |
+| `src/parts/control.inc` | control socket, direct master flip, master-right (output/swap), fallback |
 | `src/parts/events.inc` | event handlers and focus lookup |
 | `src/parts/socket.inc` | socket, subscription, `sms.lock` |
 
-The fragments are not compiled separately: CMake still builds only
+The fragments are not compiled separately: Meson still builds only
 `src/main.c`. The split is purely navigational — the preprocessed token
 stream and the Release binary match the former monolith.
 
-CMake 3.25+, C23, `json-c`. Release: `-O3`, LTO/IPO (when supported),
-`-march=native` by default (disable with `-DSMS_NATIVE=OFF`), hardening
-(`-fstack-protector-strong`, `-fstack-clash-protection`, RELRO,
-BIND_NOW, FORTIFY). Debug: `-O0 -g3` plus AddressSanitizer and
-UndefinedBehaviorSanitizer.
+Meson >= 1.3 with Ninja, C23, `json-c`. Release: `-O3`,
+LTO (when supported), `-march=native` by default (disable with
+`-Dnative=false`), hardening (`-fstack-protector-strong`,
+`-fstack-clash-protection`, RELRO, BIND_NOW, FORTIFY). Debug: `-O0 -g3`
+plus AddressSanitizer and UndefinedBehaviorSanitizer.
 
-`cmake --install` installs the binary, the documentation, and the
+`meson install` installs the binary, the documentation, and the
 `sway-master-stack` compatibility symlink for 2.0.x configs.
 
 ---
@@ -423,18 +494,22 @@ UndefinedBehaviorSanitizer.
 
 `tests/unit/test_main.c` includes `src/main.c` directly with
 `#define main sms_main`. This makes static functions testable without
-extracting them into a separate library. There are 366 checks now.
+extracting them into a separate library. There are 609 checks now.
 Covered: name escaping, JSON accessors, tile collection, proportions,
 snapshots, echo cache, command building, IPC framing, POSIX I/O, focus
 lookup, event handling, the master invariant used by the center-swap
-watchdog, and the raw-tree cache (an identical reply is not parsed, a
-changed one is).
+watchdog, the raw-tree cache (an identical reply is not parsed, a
+changed one is), runtime bind parsing, the shared `retile_canonical`
+predicate, the direct master flip, the "master right" plan
+(`flip`/`none`; the `_p` memory is handled by a separate direct return
+in `control_right`), spawn promotion with a missing or out-of-slot `_m`,
+and the fullscreen spawn race (entry/exit, one-time restore).
 
 Run:
 
 ```sh
-cmake --build build --target sms_unit
-ctest --test-dir build --output-on-failure
+meson compile -C build sms_unit
+meson test -C build --suite unit --print-errorlogs
 ```
 
 ### E2E
@@ -449,8 +524,10 @@ ctest --test-dir build --output-on-failure
 The live user session is never touched. Scenarios: n=1/2/3 geometry,
 native n=2 swap, master death, master to scratchpad followed by a spawn,
 center drop drag (requires `wlrctl`), zoom, edge moves, rotation, tabbed
-stack, long names, and a second output. That is 12 scenarios / 113 checks
-in total.
+stack, long names, runtime `move up/down` interception (requires
+`wtype`), master to the right output (including the direct `_p` zoom
+return), master-right swap without an output (n=3 and n=2), and a second
+output. That is 25 scenarios / 317 checks in total.
 
 ```sh
 tests/e2e/run.sh

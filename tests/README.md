@@ -1,33 +1,37 @@
 # Тесты sway-mstack
 
-Сейчас в репозитории 366 unit-проверок, 12 E2E-сценариев (113 проверок),
+Сейчас в репозитории 609 unit-проверок, 25 E2E-сценариев (317 проверок),
 fuzz-раскладка и воспроизводимый бенчмарк.
 
 | Уровень | Каталог | Что проверяет | Требования |
 | --- | --- | --- | --- |
-| Unit | `tests/unit/` | статические функции демона | CMake, clang, json-c |
-| E2E | `tests/e2e/` | поведение в живом headless Sway | sway, swaymsg, foot, jq; `wlrctl` — для `drag_center` |
+| Unit | `tests/unit/` | статические функции демона | Meson, clang, json-c |
+| E2E | `tests/e2e/` | поведение в живом headless Sway | sway, swaymsg, foot, jq; `wlrctl` — для `drag_center`, `wtype` — для перехвата биндов |
 | Fuzz | `tests/fuzz/` | случайные операции и канон после каждой | те же, что для E2E |
 | Bench | `tests/bench/` | CPU/RSS/латентность на 5 окнах | те же + python3 |
 
-Unit входит в CTest (`ctest -L unit`). E2E запускается скриптом (или
-через CTest, если проект сконфигурирован с `-DSMS_E2E=ON`).
+Unit входит в `meson test` (`meson test -C build --suite unit`). E2E
+запускается скриптом (или через `meson test`, если проект сконфигурирован
+с `-De2e=true`).
 
 ## Всё одной командой
 
 ```sh
 tests/run-all.sh              # полный прогон
 tests/run-all.sh --quick      # Release unit + E2E + один seed fuzz
+tests/run-all.sh --e2e-debug  # плюс полный E2E в Debug (ASan/UBSan)
 tests/run-all.sh --no-fuzz    # без fuzz
 tests/run-all.sh --no-bench   # без бенчмарка
 tests/run-all.sh --keep       # сохранить логи после успеха
 ```
 
 Полный прогон собирает Release и Debug, гоняет unit в обеих сборках
-(Debug — с `detect_leaks=1`), E2E в обеих (Debug — с ASan/UBSan и
-проверкой отчётов), fuzz на seed'ах `42 7 99 1` и бенчмарк. Логи
-складываются во временный каталог; при провале он сохраняется, при
-успехе удаляется (если не указан `--keep`).
+(Debug — с `detect_leaks=1`), E2E в Release, fuzz на seed'ах
+`42 7 99 1` и бенчмарк. E2E в Debug (с проверкой отчётов ASan/UBSan)
+включается отдельно — `--e2e-debug` или `SMS_E2E_DEBUG=1`: это второй
+полный прогон Sway-сценариев. Логи складываются во временный каталог;
+при провале он сохраняется, при успехе удаляется (если не указан
+`--keep`).
 
 ---
 
@@ -53,23 +57,48 @@ tests/run-all.sh --keep       # сохранить логи после успе�
   `is_floating`, `is_tiled`, `parse_json_exact`;
 - `collect`, `idx_of`, `proportions_ok`, `dead_master_ws`,
   `master_out_of_slot`, `con_direct_child`, `structure_drift` (канон
-  мастера, плоский n=2, контейнер стопки, его обёртка и layout для
-  watchdog);
+  мастера, плоский n=2, контейнер стопки, его обёртка и layout, `_s` на
+  вершине стопки для watchdog);
+- drag-канонизация: `move_event_is_drag` (устаревший `rect`, допуск
+  2 px, отсечение события с другого выхода), `dfs_stack_anchor`
+  (последний лист первого непрерывного прогона стопки),
+  `retile_unmark_foreign` (снятие чужих `_m`/`_s`/`_p`);
+- свежесть снимка спавна (`snap_matches_tiled`): держатель `_m`, его
+  слот и порядок стопки, игнор новичка;
 - кэш сырого дерева watchdog (`get_tree_watchdog`, `wd_raw_forget`):
   повторный ответ пропускает разбор, изменённый и другой длины —
   парсится, битый ответ повторяется, сброс после лечения перечитывает;
 - снимки воркспейсов (`snap_store`, `snap_get`, LRU, границы имён);
 - кэш эха (`echo_track`, `echo_consume`, TTL, откат, переполнение);
 - построение команд (`cmd_append`, `cmd_struct`, `cmd_move`);
+- слепая пачка спавна (`spawn_build_fast`): порядок команд для n=0,
+  2→3 и n≥2, наличие `unmark _p` только при живой памяти;
+- гонка fullscreen при спавне: кандидат — только последний спавн,
+  вход запоминается, выход в окне 500 мс один раз возвращает
+  `fullscreen enable`; старые спавны и повторные выходы не срабатывают;
+- переполнение пачки ретайла: отправка валидного префикса, полный
+  откат эха и повторный обход через `reconcile`;
+- снимок после снятия `_p` не помнит прежнего держателя;
+- точный зум не шлёт избыточный `unmark _p`;
+- разбор меток демона (`parse_daemon_mark`): `_m007`/`_m00` и
+  переполнение `int64` отвергаются;
 - `output_right_of`, `is_marked_daemon`, `find_focused`;
 - обработка `window::focus` и `workspace::focus`;
-- IPC-фрейминг и POSIX I/O на `socketpair`.
+- IPC-фрейминг и POSIX I/O на `socketpair`;
+- разбор runtime-биндов (`bind_plan_parse`, last-wins, `bind_move_dir`,
+  сборка apply/restore-команд) и план прямого флипа мастера;
+- общий предикат канона (`retile_canonical`) для n=2 и n≥3, плоского и
+  неканонического стола;
+- план «мастер вправо»: канонический мастер без `_p` →
+  `RETILE_RIGHT_FLIP` (swap с верхом стопки), floating/не-мастер/
+  неканон/n=1/`_p` → `RETILE_RIGHT_NONE`; память `_p` обрабатывается
+  отдельным прямым возвратом в `control_right`.
 
 Запуск:
 
 ```sh
-cmake --build build --target sms_unit
-ctest --test-dir build --output-on-failure
+meson compile -C build sms_unit
+meson test -C build --suite unit --print-errorlogs
 ```
 
 Или напрямую:
@@ -113,6 +142,10 @@ clang -std=c23 -O1 -g -fsanitize=address,undefined \
   `WLR_RENDERER=pixman`;
 - окна — `foot` с уникальными `app_id` вида `sms-<сценарий>-N`.
 
+Критерии Sway (`[app_id="..."]`) — это PCRE, а не точная строка, поэтому
+харнесс всегда якорит их как `^...$`: иначе `case-1` совпадёт с
+`case-10`.
+
 Живая сессия пользователя не затрагивается: переменные окружения
 выставляются только внутри процесса теста и его детей.
 
@@ -134,14 +167,25 @@ E2E_FILTER=zoom tests/e2e/run.sh      # только подходящие сце
 | `master_close` | смерть мастера n=3→2→1, singleton распускается |
 | `master_scratchpad` | уход мастера в скретчпад: новый мастер, стопка 45% |
 | `drag_center` | drag за заголовок в центр: свап без событий, watchdog лечит метки и 55/45 |
+| `drag_edges` | drag на левый/правый край мастера, правый/нижний край стопки и центр соседнего окна: канон, `_s` на вершине |
+| `drag_output_spawn` | drag мастера на другой выход, затем спавн: новичок остаётся на своём столе, чужие метки не уезжают |
 | `zoom` | зум низа и вершины стопки, возврат `move right` |
 | `n2_swap` | плоский канон n=2: swap мастер↔стопка в обе стороны, 55/45 |
 | `scratch_spawn` | мастер в скретчпаде, затем спавн: плоский канон n=2 |
-| `edge_moves` | `move up`/`move down` на мастере, крайние движения |
+| `spawn_away` | `for_window` focus+move на другой стол: полный reconcile без watchdog |
+| `edge_moves` | `move up`/`move down` на мастере n=3..4, порядок стопки |
+| `n2_edges` | `move up`/`move down` на мастере при n=2, обёртка Sway |
 | `master_right_rotates` | ротация мастера без памяти `_p` |
+| `master_right_swap` | без правого выхода мастер меняется с верхом стопки прямым swap'ом (n=3 и n=2), при `_p` — прямой возврат зума без нативного move |
 | `tabbed_stack` | tabbed-стопка, спавн перестраивает её в splitv |
 | `long_names` | пробелы, спецсимволы, UTF-8, длина > `WSNAME_MAX` |
-| `multi_output` | `create_output`, переброс и возврат окна |
+| `bind_intercept` | runtime-перехват `move up/down`, прямой флип, fallback, reload, восстановление |
+| `master_output_right` | окно стопки уходит на правый выход; мастер без `_p` остаётся на столе и меняется с вершиной; при `_p` — прямой возврат зума |
+| `multi_output` | `create_output`, переброс и возврат окна стопки |
+| `multi_output_single_step` | закрытие/возврат по одному окну на двух выходах |
+| `fullscreen` | режим не утекает на мастера/стопку, спавн после выхода становится мастером |
+| `close_fast` | обычное окно и мастер закрываются без `GET_TREE`/ретайла в теле обработчика |
+| `proportion_stability` / `proportion_direct` | 10× `move up` без перефокуса держат ширину мастера 704±2 px |
 
 ### Переменные окружения
 
@@ -149,9 +193,11 @@ E2E_FILTER=zoom tests/e2e/run.sh      # только подходящие сце
 | --- | --- | --- |
 | `E2E_BIN` | `build/sway-mstack` | путь к демону |
 | `E2E_WORK` | `mktemp -d` | каталог для логов и сокетов |
-| `E2E_SETTLE` | `0.45` | пауза после действий, сек |
+| `E2E_SETTLE` | `0.2` | пауза после действий, сек |
+| `E2E_POLL` | `0.02` | шаг опроса состояния, сек |
+| `E2E_TRIES` | `200` | максимум опросов на одно ожидание |
 | `E2E_KEEP` | `0` | не удалять workdir |
-| `E2E_SKIP_MULTI` | `0` | пропустить `multi_output` |
+| `E2E_SKIP_MULTI` | `0` | пропустить `master_output_right` и `multi_output` |
 | `E2E_FILTER` | пусто | подстрока имени сценария |
 
 ### Если сценарий упал
@@ -187,12 +233,12 @@ reconcile: раунд 1, команды=0
   `$XDG_RUNTIME_DIR` доступен только владельцу (тест сам выставляет
   `0700`).
 
-### Через CTest
+### Через meson test
 
 ```sh
-cmake -B build -DSMS_E2E=ON
-cmake --build build
-ctest --test-dir build -L e2e --output-on-failure
+meson setup build-e2e -De2e=true
+meson compile -C build-e2e
+meson test -C build-e2e --suite e2e --print-errorlogs
 ```
 
 E2E помечен таймаутом 900 секунд и не входит в конфигурацию по
@@ -208,15 +254,20 @@ headless-сессию, создаёт 3 окна и выполняет случ�
 ручной layout, смену стола. После каждой операции проверяется канон:
 `_m` в слоте 0, мастер прямым ребёнком, `splith`, плоские n=2,
 контейнер стопки и его layout. Допуск ширины — как у демона
-(`MASTER_PCT ± 3%`).
+(`MASTER_PCT ± 3%`). `splitv`/`tabbed`/`stacked` — допустимые раскладки
+стопки; `splith` и прочий дрейф перепроверяются, пока watchdog не
+починит стол, поэтому WARN печатается только если дрейф не ушёл.
 
 ```sh
 tests/fuzz/layout.sh 60 42
-FUZZ_WORK=/tmp/fuzz-42 tests/fuzz/layout.sh 80 42
+FUZZ_WORK=/tmp/fuzz-42 FUZZ_SETTLE=0.5 tests/fuzz/layout.sh 80 42
 ```
 
 По умолчанию используется `build/sway-mstack`; другой бинарник — через
-`E2E_BIN`. Логи остаются в `FUZZ_WORK` (по умолчанию `mktemp`).
+`E2E_BIN`. Фиксированной паузы на итерацию нет: fuzz ждёт тишины
+событий демона и повторяет проверку канона. `FUZZ_SETTLE` добавляет
+явную паузу (например, `0.5` на медленной машине). Логи остаются в
+`FUZZ_WORK` (по умолчанию `mktemp`).
 
 ---
 
@@ -234,7 +285,7 @@ E2E_BIN=build-debug/sway-mstack tests/bench/bench.sh
 ```
 
 Это информационный стенд, а не pass/fail-тест: цифры зависят от
-машины. Бенчмарк не входит в CTest.
+машины. Бенчмарк не входит в `meson test`.
 
 ---
 
@@ -245,8 +296,8 @@ E2E_BIN=build-debug/sway-mstack tests/bench/bench.sh
 Локально CI не воспроизводится один в один, но команды те же:
 
 ```sh
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DSMS_NATIVE=OFF -DSMS_E2E=ON
-cmake --build build -j
-ctest --test-dir build -L unit --output-on-failure
-ctest --test-dir build -L e2e --output-on-failure
+CC=clang meson setup build --buildtype=release -Dnative=false -De2e=true
+meson compile -C build -j
+meson test -C build --suite unit --print-errorlogs
+meson test -C build --suite e2e --print-errorlogs
 ```

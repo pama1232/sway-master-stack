@@ -4,7 +4,8 @@
 # Полный прогон (по умолчанию):
 #   - сборка Release и Debug (ASan/UBSan);
 #   - unit-тесты в обеих сборках, в Debug — с проверкой утечек;
-#   - E2E в обеих сборках, в Debug — с проверкой отчётов санитайзеров;
+#   - E2E в Release; E2E в Debug — по флагу --e2e-debug
+#     (дорого: второй полный прогон Sway-сценариев);
 #   - fuzz-раскладка на нескольких seed'ах;
 #   - бенчмарк (информационно, без жёстких порогов).
 #
@@ -13,6 +14,7 @@
 # Переменные окружения:
 #   SMS_TEST_WORK    каталог логов (по умолчанию mktemp)
 #   SMS_TEST_KEEP=1  не удалять каталог логов после успешного прогона
+#   SMS_E2E_DEBUG=1  включить E2E в Debug-сборке
 #   SMS_FUZZ_SEEDS   seed'ы fuzz (по умолчанию "42 7 99 1")
 #   SMS_FUZZ_ITERS   итераций на seed (по умолчанию 60)
 #   SMS_JOBS         параллельная сборка (по умолчанию nproc)
@@ -26,6 +28,7 @@ JOBS=${SMS_JOBS:-$(nproc 2>/dev/null || echo 2)}
 QUICK=0
 DO_BUILD=1
 DO_DEBUG=1
+E2E_DEBUG=${SMS_E2E_DEBUG:-0}
 DO_E2E=1
 DO_FUZZ=1
 DO_BENCH=1
@@ -43,7 +46,8 @@ usage() {
   -q, --quick        быстрый прогон: Release unit + E2E + один seed fuzz
       --full         полный прогон (по умолчанию)
       --no-build     не собирать, использовать готовые бинарники
-      --no-debug     пропустить Debug-сборку, unit и E2E
+      --no-debug     пропустить Debug-сборку и unit-тесты
+      --e2e-debug    включить E2E в Debug-сборке (по умолчанию выкл.)
       --no-e2e       пропустить E2E
       --no-fuzz      пропустить fuzz
       --no-bench     пропустить бенчмарк
@@ -77,6 +81,7 @@ while [ $# -gt 0 ]; do
     --full) QUICK=0 ;;
     --no-build) DO_BUILD=0 ;;
     --no-debug) DO_DEBUG=0 ;;
+    --e2e-debug) E2E_DEBUG=1 ;;
     --no-e2e) DO_E2E=0 ;;
     --no-fuzz) DO_FUZZ=0 ;;
     --no-bench) DO_BENCH=0 ;;
@@ -148,9 +153,22 @@ phase() {
 }
 
 build_one() {
-  local dir=$1 type=$2
-  cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE="$type" -DSMS_E2E=ON || return 1
-  cmake --build "$dir" -j "$JOBS" || return 1
+  local dir=$1 type=$2 buildtype
+  case $type in
+    Release) buildtype=release ;;
+    Debug) buildtype=debug ;;
+    *) die "build_one: неизвестный тип сборки '$type'" ;;
+  esac
+  if [ -e "$dir" ] && [ ! -d "$dir/meson-info" ]; then
+    die "$dir существует, но это не Meson-каталог; удалите или переименуйте старую сборку"
+  fi
+  local args=(--buildtype "$buildtype")
+  if [ "$buildtype" = debug ]; then
+    # Debug: ASan/UBSan, без LTO — так быстрее и символизация честнее.
+    args+=(-Db_lto=false -Db_sanitize=address,undefined)
+  fi
+  meson setup "$dir" "$ROOT" "${args[@]}" || return 1
+  meson compile -C "$dir" -j "$JOBS" || return 1
 }
 
 unit_one() {
@@ -217,7 +235,8 @@ fi
 [ "$DO_BENCH" = 1 ] && need_cmd python3
 
 if [ "$DO_BUILD" = 1 ]; then
-  need_cmd cmake
+  need_cmd meson
+  need_cmd ninja
   phase "build-release" build_one "$BUILD_DIR" Release || exit 1
   if [ "$DO_DEBUG" = 1 ]; then
     phase "build-debug" build_one "$DEBUG_DIR" Debug || exit 1
@@ -231,7 +250,7 @@ fi
 
 if [ "$DO_E2E" = 1 ]; then
   phase "e2e-release" e2e_one "$BUILD_DIR/sway-mstack" 0 "$RUN_DIR/e2e-release"
-  if [ "$DO_DEBUG" = 1 ]; then
+  if [ "$DO_DEBUG" = 1 ] && [ "$E2E_DEBUG" = 1 ]; then
     phase "e2e-debug" e2e_one "$DEBUG_DIR/sway-mstack" 1 "$RUN_DIR/e2e-debug"
     phase "e2e-debug-sanitizers" sanitizer_logs_clean "$RUN_DIR/e2e-debug"
   fi

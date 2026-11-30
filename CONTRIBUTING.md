@@ -23,21 +23,22 @@ layout are out of scope unless discussed in an issue first.
 ## Build
 
 ```sh
-CC=clang cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+CC=clang meson setup build --buildtype=release
+meson compile -C build -j
 
 # For logic work, use Debug with ASan/UBSan:
-CC=clang cmake -B build-debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-debug -j
+CC=clang meson setup build-debug --buildtype=debug \
+  -Db_lto=false -Db_sanitize=address,undefined
+meson compile -C build-debug -j
 ```
 
-Requirements: CMake >= 3.25, clang >= 19 (C23), lld, json-c, pkgconf. For a
-portable binary, add `-DSMS_NATIVE=OFF`.
+Requirements: Meson >= 1.3, Ninja, clang >= 19 (C23), lld, json-c, pkgconf.
+For a portable binary, add `-Dnative=false` to `meson setup`.
 
 ## Source layout
 
 The daemon is one translation unit: `src/main.c` includes `src/sms.h` and the
-fragments in `src/parts/*.inc` in declaration order. CMake compiles only
+fragments in `src/parts/*.inc` in declaration order. Meson compiles only
 `src/main.c`.
 
 - Put new code in the matching fragment under `src/parts/`.
@@ -50,7 +51,7 @@ fragments in `src/parts/*.inc` in declaration order. CMake compiles only
 
 ## Code style
 
-- **C23**, no GNU extensions (`CMAKE_C_EXTENSIONS OFF`).
+- **C23**, no GNU extensions (`c_std=c23`).
 - Two spaces per indent, 80 columns.
 - Use `nullptr`, `bool`, `constexpr` and `[[nodiscard]]` as in the existing
   code.
@@ -68,8 +69,8 @@ Before a pull request:
 
 ```sh
 # Unit tests (Release and Debug)
-ctest --test-dir build --output-on-failure
-ctest --test-dir build-debug --output-on-failure
+meson test -C build --suite unit --print-errorlogs
+meson test -C build-debug --suite unit --print-errorlogs
 
 # E2E in a private headless Sway session
 tests/e2e/run.sh
@@ -105,7 +106,7 @@ user stays on the emptied workspace.
 ## Pull request
 
 - [ ] Release and Debug builds pass without warnings.
-- [ ] `ctest` (unit) is green in both configurations.
+- [ ] `meson test` (unit) is green in both configurations.
 - [ ] `tests/e2e/run.sh` is green; new scenarios are added when behavior
   changes.
 - [ ] `CHANGELOG.md` is updated for user-facing changes.

@@ -1,0 +1,17 @@
+option('native',
+  type: 'boolean',
+  value: true,
+  description: 'Tune codegen for the build host (-march=native)',
+)
+
+option('tests',
+  type: 'boolean',
+  value: true,
+  description: 'Build the unit-test target and register it with meson test',
+)
+
+option('e2e',
+  type: 'boolean',
+  value: false,
+  description: 'Register E2E tests (requires sway, swaymsg, foot, jq, wlrctl)',
+)

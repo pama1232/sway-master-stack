@@ -15,9 +15,9 @@
 E2E_ROOT=${E2E_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 E2E_BIN=${E2E_BIN:-$E2E_ROOT/build/sway-mstack}
 E2E_WORK=${E2E_WORK:-}
-E2E_SETTLE=${E2E_SETTLE:-0.45}
-E2E_POLL=${E2E_POLL:-0.1}
-E2E_TRIES=${E2E_TRIES:-100}
+E2E_SETTLE=${E2E_SETTLE:-0.2}
+E2E_POLL=${E2E_POLL:-0.02}
+E2E_TRIES=${E2E_TRIES:-200}
 E2E_KEEP=${E2E_KEEP:-0}
 E2E_SKIP_MULTI=${E2E_SKIP_MULTI:-0}
 E2E_SWAY_EXTRA=${E2E_SWAY_EXTRA:-}
@@ -95,6 +95,26 @@ e2e_check_rect() {
   e2e_check_near "$actual" "$expected" "$tolerance" "$label"
 }
 
+e2e_check_mark() {
+  local app=$1 mark=$2 label=${3:-"$app: метка $mark"}
+  E2E_CHECKS=$((E2E_CHECKS + 1))
+  if grep -qw "$mark" <<<"$(e2e_app_marks "$app")"; then
+    e2e_pass "$label"
+  else
+    e2e_fail "$label: нет (сейчас '$(e2e_app_marks "$app")')"
+  fi
+}
+
+e2e_check_no_mark() {
+  local app=$1 mark=$2 label=${3:-"$app: нет метки $mark"}
+  E2E_CHECKS=$((E2E_CHECKS + 1))
+  if grep -qw "$mark" <<<"$(e2e_app_marks "$app")"; then
+    e2e_fail "$label: метка есть ('$(e2e_app_marks "$app")')"
+  else
+    e2e_pass "$label"
+  fi
+}
+
 e2e_init() {
   local missing=0 c
   for c in sway swaymsg foot jq; do
@@ -105,7 +125,7 @@ e2e_init() {
   done
   if [ ! -x "$E2E_BIN" ]; then
     printf 'E2E: нет исполняемого файла %s\n' "$E2E_BIN" >&2
-    printf '     соберите: cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build\n' >&2
+    printf '     соберите: CC=clang meson setup build --buildtype=release && meson compile -C build\n' >&2
     missing=1
   fi
   [ "$missing" -eq 0 ] || return 1
@@ -467,14 +487,22 @@ e2e_stack_layout() {
 }
 
 e2e_leaf_count() {
-  local n
-  n=$(e2e_ws_json "${1:-$E2E_CASE_WS}" |
-    jq '[.. | objects
-         | select(.type? == "con"
-                  and (((.nodes? // []) | length) == 0)
-                  and ((((.floating? // "auto_off") | test("_on$")) | not))
-                  and ((.scratchpad_state? // "none") == "none"))]
-        | length' 2>/dev/null)
+  local n i
+  # Пустой вывод = get_tree/jq не отработали (Sway занят, оборванный
+  # ответ), а НЕ пустой стол: у пустого стола workspace-JSON есть, и
+  # jq печатает 0. Повторяем чтение — иначе wait_leaves 0 принимает
+  # сбой IPC за «все окна закрылись».
+  for ((i = 0; i < 50; i++)); do
+    n=$(e2e_ws_json "${1:-$E2E_CASE_WS}" |
+      jq '[.. | objects
+           | select(.type? == "con"
+                    and (((.nodes? // []) | length) == 0)
+                    and ((((.floating? // "auto_off") | test("_on$")) | not))
+                    and ((.scratchpad_state? // "none") == "none"))]
+          | length' 2>/dev/null)
+    [ -n "$n" ] && break
+    sleep "$E2E_POLL"
+  done
   printf '%s' "${n:-0}"
 }
 
@@ -508,13 +536,45 @@ e2e_wait_leaf() {
   return 1
 }
 
-e2e_wait_master() {
-  local app=$1 i
+# То же для явно названного стола: кросс-выходные сценарии проверяют
+# населённость обоих выходов после каждого шага.
+e2e_wait_leaf_ws() {
+  local ws=$1 want=$2 i
   for ((i = 0; i < E2E_TRIES; i++)); do
-    [ "$(e2e_master_app)" = "$app" ] && return 0
+    [ "$(e2e_leaf_count "$ws")" -eq "$want" ] && return 0
     sleep "$E2E_POLL"
   done
-  e2e_fail "мастер не стал '$app' (сейчас '$(e2e_master_app)')"
+  e2e_fail "на столе '$ws' окон $(e2e_leaf_count "$ws"), ожидалось $want"
+  return 1
+}
+
+e2e_wait_master() {
+  local app=$1 ws=${2:-$E2E_CASE_WS} i
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    [ "$(e2e_master_app "$ws")" = "$app" ] && return 0
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "мастер '$ws' не стал '$app' (сейчас '$(e2e_master_app "$ws")')"
+  return 1
+}
+
+e2e_wait_stack_apps() {
+  local want=$1 ws=${2:-$E2E_CASE_WS} i
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    [ "$(e2e_stack_apps "$ws")" = "$want" ] && return 0
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "стопка '$ws' не стала '$want' (сейчас '$(e2e_stack_apps "$ws")')"
+  return 1
+}
+
+e2e_wait_mark() {
+  local app=$1 mark=$2 i
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    grep -qw "$mark" <<<"$(e2e_app_marks "$app")" && return 0
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "у окна '$app' нет метки '$mark' (сейчас '$(e2e_app_marks "$app")')"
   return 1
 }
 
@@ -525,6 +585,24 @@ e2e_wait_stack_layout() {
     sleep "$E2E_POLL"
   done
   e2e_fail "layout стопки не стал '$want' (сейчас '$(e2e_stack_layout)')"
+  return 1
+}
+
+# Ждём, пока поле rect дойдёт до ожидаемого. После drag финальный
+# swap приходит асинхронно, поэтому фиксированная пауза — лотерея.
+e2e_wait_rect() {
+  local app=$1 field=$2 expected=$3 tolerance=${4:-0} label=${5:-"$app.$field"}
+  local i actual delta
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    actual=$(e2e_app_rect "$app" "$field")
+    if [ -n "$actual" ]; then
+      delta=$((actual - expected))
+      [ "$delta" -lt 0 ] && delta=$((-delta))
+      [ "$delta" -le "$tolerance" ] && return 0
+    fi
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "$label: окно не дошло до $expected±$tolerance (получено '${actual:-нет}')"
   return 1
 }
 
@@ -552,19 +630,34 @@ e2e_spawn_until() {
   local n=$1 want=$2
   e2e_spawn "$n" || return 1
   e2e_wait_leaf "$want" || return 1
-  e2e_settle
+  return 0
+}
+
+# Спавн на заданный стол: workspace переключается до запуска, окно
+# сразу проверяется на нужном столе. Иначе foot успевает появиться
+# на текущем (после create_output фокус уходит на второй выход).
+e2e_spawn_on() {
+  local n=$1 ws=$2 app
+  e2e_switch_ws "$ws" || return 1
+  app=$(e2e_app "$n")
+  foot -a "$app" -e sleep 3600 >/dev/null 2>&1 &
+  E2E_FOOT_PIDS+=("$!")
+  e2e_wait_app_ws "$app" "$ws" || return 1
+  e2e_settle 0.15
   return 0
 }
 
 e2e_focus_app() {
   local app=$1 i j focused
-  swaymsg "[app_id=\"$app\"] focus" >/dev/null 2>&1 || true
+  # Критерии Sway — это PCRE, а не точная строка: без якорей app_id
+  # "case-1" совпадёт и с "case-10". Якоря обязательны.
+  swaymsg "[app_id=\"^$app$\"] focus" >/dev/null 2>&1 || true
   for ((i = 0; i < E2E_TRIES; i++)); do
     j=$(e2e_app_json_any "$app")
     if [ -n "$j" ]; then
       focused=$(jq -r '.focused // false' <<<"$j" 2>/dev/null)
       if [ "$focused" = true ]; then
-        e2e_settle 0.2
+        e2e_settle 0.05
         return 0
       fi
     fi
@@ -576,15 +669,50 @@ e2e_focus_app() {
 
 e2e_close_app() {
   local app=$1
-  swaymsg "[app_id=\"$app\"] kill" >/dev/null 2>&1 || true
+  swaymsg "[app_id=\"^$app$\"] kill" >/dev/null 2>&1 || true
   e2e_wait_gone "$app" || return 1
-  e2e_settle
+  e2e_settle 0.05
   return 0
+}
+
+# ── Debug-лог демона ──
+# timed_handle_event под SMS_DEBUG печатает "ev-time: <change> …"
+# ПОСЛЕ обработки, поэтому счётчик — надёжная точка «демон закончил».
+
+e2e_ev_count() {
+  local n
+  n=$(grep -c "^ev-time: $1 " "$E2E_DAEMON_LOG" 2>/dev/null)
+  printf '%s' "${n:-0}"
+}
+
+e2e_wait_ev() {
+  local change=$1 before=${2:-0} i
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    [ "$(e2e_ev_count "$change")" -gt "$before" ] && return 0
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "демон не обработал событие '$change'"
+  return 1
 }
 
 e2e_move() {
   swaymsg "move $1" >/dev/null 2>&1 || true
-  e2e_settle
+  e2e_settle 0.05
+}
+
+# Прямой путь через control-сокет демона: то же, что делает
+# перехваченный бинд, но без синтетической клавиатуры.
+e2e_direct_move() {
+  "$E2E_BIN" move "$1" >/dev/null 2>&1
+  e2e_settle 0.1
+}
+
+# Метки окна (через пробел) — для проверок _s/_p.
+e2e_app_marks() {
+  local app=$1 j
+  j=$(e2e_app_json_any "$app")
+  [ -n "$j" ] || return 0
+  jq -r '(.marks // []) | join(" ")' <<<"$j" 2>/dev/null
 }
 
 # ── Drag за заголовок (нужен wlrctl) ──
@@ -595,12 +723,11 @@ e2e_move() {
 # движение, поэтому drag проходит тот же путь finalize_move, что и
 # пользовательский. Заголовок обязателен: default_border normal.
 
-e2e_drag_center() {
-  local src=$1 dst=$2 sj dj sx sy dx dy px py deco_h i x y
+e2e_drag_to() {
+  local src=$1 dx=$2 dy=$3 sj deco_h sx sy px py i x y
   sj=$(e2e_app_json_any "$src")
-  dj=$(e2e_app_json_any "$dst")
-  if [ -z "$sj" ] || [ -z "$dj" ]; then
-    e2e_fail "drag: окно '$src' или '$dst' не найдено"
+  if [ -z "$sj" ]; then
+    e2e_fail "drag: окно '$src' не найдено"
     return 1
   fi
 
@@ -612,8 +739,6 @@ e2e_drag_center() {
   else
     sy=$(jq -r '.rect.y + 4' <<<"$sj")
   fi
-  dx=$(jq -r '(.rect.x + (.rect.width / 2 | floor))' <<<"$dj")
-  dy=$(jq -r '(.rect.y + (.rect.height / 2 | floor))' <<<"$dj")
 
   swaymsg seat seat0 cursor set "$sx" "$sy" >/dev/null 2>&1 || true
   sleep 0.15
@@ -633,6 +758,18 @@ e2e_drag_center() {
   swaymsg seat seat0 cursor release button1 >/dev/null 2>&1 || true
   e2e_settle 0.5
   return 0
+}
+
+e2e_drag_center() {
+  local src=$1 dst=$2 dj dx dy
+  dj=$(e2e_app_json_any "$dst")
+  if [ -z "$dj" ]; then
+    e2e_fail "drag: окно '$dst' не найдено"
+    return 1
+  fi
+  dx=$(jq -r '(.rect.x + (.rect.width / 2 | floor))' <<<"$dj")
+  dy=$(jq -r '(.rect.y + (.rect.height / 2 | floor))' <<<"$dj")
+  e2e_drag_to "$src" "$dx" "$dy"
 }
 
 e2e_create_output() {
