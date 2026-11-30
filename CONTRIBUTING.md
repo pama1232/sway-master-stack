@@ -51,7 +51,7 @@ fragments in `src/parts/*.inc` in declaration order. Meson compiles only
 
 ## Code style
 
-- **C23**, no GNU extensions (`c_std=c23`).
+- **C23**, no GNU extensions (`c_std=c2x`).
 - Two spaces per indent, 80 columns.
 - Use `nullptr`, `bool`, `constexpr` and `[[nodiscard]]` as in the existing
   code.

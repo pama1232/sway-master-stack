@@ -4,7 +4,7 @@ project('sway-mstack', 'c',
   version: '2.3.0',
   meson_version: '>=1.3.0',
   default_options: [
-    'c_std=c23',
+    'c_std=c2x',
     'buildtype=release',
     'warning_level=3',
     'b_lto=true',
