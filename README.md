@@ -232,7 +232,7 @@ and [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution rules.
 
 ### Acknowledgements
 
-AI assistance: GLM 5.3 and DeepSeek V4.1 Flash.
+AI assistance: GLM 5.3 / GLM 5.4 and DeepSeek V4.1 Flash.
 
 ---
 
@@ -443,4 +443,4 @@ Unit-тесты: обычный C без фреймворка. В Debug они �
 
 ### Благодарности
 
-Помощь ИИ: GLM 5.3 и DeepSeek V4.1 Flash.
+Помощь ИИ: GLM 5.3 / GLM 5.4 и DeepSeek V4.1 Flash.
