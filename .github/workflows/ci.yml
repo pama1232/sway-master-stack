@@ -78,5 +78,6 @@ jobs:
           meson install -C build --no-rebuild
           test -x stage/bin/sway-mstack
           test -L stage/bin/sway-master-stack
+          test -f stage/share/doc/sway-mstack/README_ru.md
           test -f stage/share/doc/sway-mstack/ARCHITECTURE_en.md
           test -f stage/share/doc/sway-mstack/ARCHITECTURE_ru.md
