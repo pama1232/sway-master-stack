@@ -17,8 +17,9 @@ layout are out of scope unless discussed in an issue first.
   an obvious refactor can break zoom or closing the master.
 - One pull request, one logical change. Keep infrastructure, tests and behavior
   in separate commits.
-- Do not add demo media (GIF/MP4) to the repository. The demo lives outside the
-  repo and README links to it.
+- Keep demo media out of git. The only demo asset embedded in the README is
+  the optimized `demo.gif`; source recordings and variants stay outside the
+  repository. If the demo changes, replace `demo.gif` with a compressed GIF.
 
 ## Build
 
@@ -112,11 +113,14 @@ user stays on the emptied workspace.
 - [ ] `CHANGELOG.md` is updated for user-facing changes.
 - [ ] Comments in `src/` are still in Russian.
 - [ ] New `src/parts/*.inc` fragments are included in `src/main.c`.
-- [ ] The diff has no demo media, build directories or personal files.
+- [ ] The diff has no new demo media (except an updated `demo.gif`), build
+  directories or personal files.
 
 ## Documentation
 
-- `README.md`: installation, usage, features and source layout.
+- `README.md` and `README_ru.md`: user-facing overview, installation, usage
+  and features. Keep both versions concise; internal details belong in the
+  architecture docs.
 - `ARCHITECTURE_ru.md` and `ARCHITECTURE_en.md`: internal design. When you
   change the event pipeline, fast paths, state or `src/` layout, update both
   versions.
@@ -125,6 +129,7 @@ user stays on the emptied workspace.
 
 ## Git history
 
-The repository history has already been cleaned of heavy demo files. Do not
-rewrite history or force-push without explicit agreement. It breaks clones and
-tags for other contributors.
+The repository history still contains older demo recordings. Do not rewrite
+history or force-push without explicit agreement: it breaks clones and tags for
+other contributors. Keep new demo media out of commits, apart from the
+optimized `demo.gif`.
