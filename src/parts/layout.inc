@@ -128,6 +128,7 @@ typedef struct {
   int64_t stack_id;               /* держатель _s<ws>, -1 = нет */
   int64_t partner_id; /* держатель _p<ws> (место возврата), -1 = нет */
   bool has_fs;        /* в поддереве есть fullscreen-окно: не трогать */
+  int64_t fs_id;      /* id первого fullscreen-листа, 0 = нет */
 } Tiled;
 
 static void collect(json_object *n, json_object *parent, const char *mk_m,
@@ -159,8 +160,11 @@ static void collect(json_object *n, json_object *parent, const char *mk_m,
        fullscreen_mode на чужой контейнер, поэтому любой ретайл стола
        с таким листом запрещён до выхода из fullscreen. Проверяем
        только листья: у workspace fullscreen_mode ненулевой всегда. */
-    if (jint(n, "fullscreen_mode") > 0)
+    if (jint(n, "fullscreen_mode") > 0) {
       t->has_fs = true;
+      if (t->fs_id == 0)
+        t->fs_id = id;
+    }
     if (t->n < TILED_MAX) {
       t->id[t->n] = id;
       t->parent[t->n] = parent;

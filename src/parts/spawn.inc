@@ -13,9 +13,14 @@
    сядет снятый мастер). */
 static void spawn_build_fast(CmdBatch *b, const Snap *e, int64_t nid,
                              const char *g, const char *mk_m, const char *mk_s,
-                             const char *mk_p) {
-  BATCH_STRUCTF(b, "[con_id=%" PRId64 " %s tiling] swap container with mark %s",
-                nid, g, mk_m);
+                             const char *mk_p, bool preswapped) {
+  /* pre-swap-правило уже поставило новичка в слот 0: повторный swap
+     вернул бы его в стопку. Остальные команды те же — они чинят метки
+     и структуру вокруг уже готового мастера. */
+  if (!preswapped)
+    BATCH_STRUCTF(b,
+                  "[con_id=%" PRId64 " %s tiling] swap container with mark %s",
+                  nid, g, mk_m);
   BATCH_APPENDF(b, "[con_id=%" PRId64 " %s tiling] mark --add %s", nid, g, mk_m);
   if (e->partner > 0)
     BATCH_APPENDF(b, "[con_mark=%s] unmark %s", mk_p, mk_p);
@@ -52,8 +57,10 @@ static void spawn_build_fast(CmdBatch *b, const Snap *e, int64_t nid,
   }
 }
 
+static void promote_add(int64_t cid); /* events.inc: очередь отложенного спавна */
+
 static bool spawn_fast(int fd, int64_t nid) {
-  if (nid <= 0 || fs_any())
+  if (nid <= 0)
     return false;
   Snap *e = snap_get(g_focus_ws);
   if (e == nullptr || e->master <= 0 || e->name[0] == '\0' || !e->flat)
@@ -70,13 +77,20 @@ static bool spawn_fast(int fd, int64_t nid) {
      на другой выход (drag), снимок источника устарел: _m теперь на
      чужом столе. Свап утащил бы новичка туда, а прежний мастер
      вернулся бы на источник. Сверяем снимок с живым деревом; при
-     расхождении — полный честный ретайл всех столов. */
+     расхождении — полный честный ретайл всех столов.
+
+     Отдельно ловим pre-swap: правило уже поставило новичка в слот 0,
+     старый мастер остался с _m. Тогда первый swap пачки лишний. */
   json_object *tree = get_tree(fd);
   if (tree == nullptr)
     return false;
   json_object *ws = find_ws_by_id(tree, g_focus_ws);
+  bool have = false;
   bool fresh = false;
+  bool preswapped = false;
   bool ws_fs = false;
+  bool fs_moved = false;
+  int64_t fs_after = 0;
   if (ws != nullptr) {
     Tiled t;
     memset(&t, 0, sizeof t);
@@ -84,13 +98,44 @@ static bool spawn_fast(int fd, int64_t nid) {
     t.stack_id = -1;
     t.partner_id = -1;
     collect(ws, ws, mk_m, mk_s, mk_p, &t);
+    have = true;
     ws_fs = t.has_fs;
+    preswapped = snap_matches_preswapped(e, &t, ws, nid);
     fresh = !ws_fs && snap_matches_tiled(e, &t, ws, nid);
+    /* swap перенёс fullscreen_mode на второй контейнер. Если флаг
+       оказался на старом мастере (fs-правило новичка) или на новичке
+       (старый мастер был в fullscreen), возвращаем окна на места:
+       демон обработает спавн как обычный fullscreen-случай. */
+    if (preswapped && t.has_fs &&
+        (t.fs_id == nid || t.fs_id == e->master)) {
+      fs_moved = true;
+      fs_after = (t.fs_id == nid) ? e->master : nid;
+    }
   }
   json_object_put(tree);
-  if (ws_fs)
+  if (fs_moved) {
+    char cmd[128];
+    int n = snprintf(cmd, sizeof cmd,
+                     "[con_id=%" PRId64 "] swap container with con_id %" PRId64,
+                     nid, e->master);
+    if (n > 0 && (size_t)n < sizeof cmd)
+      (void)send_standalone_cmd(fd, cmd);
+    /* Пока fullscreen жив, pre-swap запрещён: токены снимаем, ретайл
+       вернёт их после выхода. */
+    ps_clear_all(fd);
+    fs_add(fs_after);
+    promote_add(nid);
+    snap_evict_all();
+    if (g_debug)
+      fprintf(stderr,
+              "spawn-fast: ws=%" PRId64 " окно=%" PRId64
+              " fullscreen перенесён — swap отменён\n",
+              g_focus_ws, nid);
+    return true;
+  }
+  if (!have || ws_fs || fs_any())
     return false;
-  if (!fresh) {
+  if (!preswapped && !fresh) {
     if (g_debug)
       fprintf(stderr,
               "spawn-fast: ws=%" PRId64 " снимок устарел — честный ретайл\n",
@@ -104,14 +149,15 @@ static bool spawn_fast(int fd, int64_t nid) {
   char buf[FAST_BATCH];
   CmdBatch b;
   batch_init(&b, buf, sizeof buf);
-  spawn_build_fast(&b, e, nid, g, mk_m, mk_s, mk_p);
+  spawn_build_fast(&b, e, nid, g, mk_m, mk_s, mk_p, preswapped);
+  bool token_added = ps_append_master_token(&b, g_focus_ws, nid, g);
   if (!b.ok) {
     batch_abort(&b);
     return false;
   }
   if (g_debug)
-    fprintf(stderr, "spawn-fast: ws=%" PRId64 " окно=%" PRId64 "\n", g_focus_ws,
-            nid);
+    fprintf(stderr, "spawn-fast: ws=%" PRId64 " окно=%" PRId64 "%s\n",
+            g_focus_ws, nid, preswapped ? " (pre-swap)" : "");
   /*
    * Пачка могла сорваться ЧАСТИЧНО: окно уехало на другой воркспейс
    * между вердиктом и выполнением (assign — до window::new,
@@ -122,7 +168,10 @@ static bool spawn_fast(int fd, int64_t nid) {
    * адресного фильтра: заодно промоутим nid на его фактическом столе.
    * При успехе — быстрый адресный обход.
    */
+  ps_unmark_token(fd, g_focus_ws);
   bool sent = batch_send(fd, &b);
+  if (token_added)
+    ps_set_holder(g_focus_ws, sent ? nid : 0);
   if (!sent) {
     /*
      * Часть команд всё же выполнилась и пришлёт window::move. Эхо всей
@@ -182,12 +231,16 @@ static bool death_fast(int fd, int64_t wsid, int64_t dead_id) {
     BATCH_APPENDF(&b, "[con_mark=%s] unmark %s", mk_p, mk_p);
   if (g_focus_ws == wsid && g_focus_win == dead_id)
     BATCH_APPENDF(&b, "[con_id=%" PRId64 " %s] focus", top, g);
+  bool token_added = ps_append_master_token(&b, wsid, top, g);
 
   if (!b.ok) {
     batch_abort(&b);
     return false;
   }
+  ps_unmark_token(fd, wsid);
   bool sent = batch_send(fd, &b);
+  if (token_added)
+    ps_set_holder(wsid, sent ? top : 0);
   if (g_debug)
     fprintf(stderr, "death-fast: ws=%" PRId64 "%s\n", wsid,
             sent ? "" : " (отказ)");
@@ -224,7 +277,7 @@ static bool death_fast(int fd, int64_t wsid, int64_t dead_id) {
    false = случай не наш (мастер, держатель _p, чужое окно) → полный
    ретайл, как раньше. */
 static bool close_fast(int fd, int64_t cid) {
-  if (cid <= 0)
+  if (cid <= 0 || fs_any())
     return false;
   bool found = false;
   int64_t wid = 0;
@@ -245,13 +298,35 @@ static bool close_fast(int fd, int64_t cid) {
       continue;
     found = true;
     wid = e->ws;
-    if (si == 0 && e->n > 1) {
+    if (si == 0 && e->n > 1 && fd >= 0) {
       int64_t top = e->stack[1];
-      char cmd[64];
-      snprintf(cmd, sizeof cmd, "[con_id=%" PRId64 "] mark --add _s%" PRId64,
-               top, wid);
-      if (fd >= 0)
-        send_standalone_cmd(fd, cmd);
+      char g[GUARD_MAX];
+      if (!ws_guard(g, sizeof g, e->name))
+        return false;
+      /* `mark` запускает for_window. Токен pre-swap убираем до метки,
+         иначе правило свапнуло бы новый верх стопки с мастером; после
+         метки возвращаем токен мастеру и чиним долю. */
+      char buf[ONE_MAX * 2];
+      CmdBatch b;
+      batch_init(&b, buf, sizeof buf);
+      BATCH_APPENDF(&b, "[con_id=%" PRId64 " %s] mark --add _s%" PRId64, top, g,
+                    wid);
+      bool token_added = ps_append_master_token(&b, wid, e->master, g);
+      if (e->master > 0)
+        BATCH_APPENDF(&b, "[con_id=%" PRId64 " %s] resize set width %d ppt",
+                      e->master, g, MASTER_PCT);
+      if (!b.ok) {
+        batch_abort(&b);
+        return false;
+      }
+      ps_unmark_token(fd, wid);
+      bool sent = batch_send(fd, &b);
+      if (token_added)
+        ps_set_holder(wid, sent ? e->master : 0);
+      if (!sent) {
+        snap_evict(wid);
+        return false;
+      }
     }
     memmove(&e->stack[si], &e->stack[si + 1],
             (size_t)(e->n - si - 1) * sizeof e->stack[0]);

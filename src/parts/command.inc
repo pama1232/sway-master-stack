@@ -170,10 +170,12 @@ static bool send_cmd(int fd, const char *cmd) {
 }
 
 /* Одиночная команда вне CmdBatch/cmd_append: не должна трогать
-   эхо предыдущей пачки при отказе. */
-static void send_standalone_cmd(int fd, const char *cmd) {
+   эхо предыдущей пачки при отказе. Возвращает успех Sway — установка
+   runtime-правила for_window проверяет его, чтобы не считать правило
+   поставленным после отказа парсера. */
+static bool send_standalone_cmd(int fd, const char *cmd) {
   g_echo_batch_lo = g_echo_seq;
-  (void)send_cmd(fd, cmd);
+  return send_cmd(fd, cmd);
 }
 
 static bool batch_send(int fd, CmdBatch *b) {

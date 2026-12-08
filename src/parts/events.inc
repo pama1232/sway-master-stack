@@ -21,12 +21,20 @@ static bool is_marked_daemon(json_object *con) {
 }
 
 static void run_retile(int cmd_fd, const Act *act, int64_t target_cid) {
-  json_object *tree = get_tree(cmd_fd);
-  if (tree == nullptr)
-    return;
   uint64_t struct_before = g_struct_sent;
-  bool any = retile_all(cmd_fd, tree, tree, act, target_cid);
-  json_object_put(tree);
+  bool any = false;
+  /* Сверка перед send может отменить пачку: повторяем по свежему
+     дереву, чтобы событие не потерялось. */
+  for (int attempt = 0; attempt < 3; attempt++) {
+    json_object *tree = get_tree(cmd_fd);
+    if (tree == nullptr)
+      return;
+    g_retile_retry = false;
+    any |= retile_all(cmd_fd, tree, tree, act, target_cid);
+    json_object_put(tree);
+    if (!g_retile_retry)
+      break;
+  }
   if (any && g_struct_sent > struct_before)
     reconcile(cmd_fd);
 }
@@ -85,6 +93,57 @@ static void promote_flush(int cmd_fd) {
   }
 }
 
+/* Момент, когда демон сам передал fullscreen новичку. Выход из
+   fullscreen у прежнего мастера в этот момент — не гонка свапа, а
+   следствие нашей команды; старый эвристический возврат режима не
+   должен отбирать fullscreen обратно. */
+static int64_t g_fs_xfer_ms = 0;
+
+/* Pre-swap-правило выполняется после пользовательского fullscreen
+   enable: swap уносит флаг на старый мастер, а новичок остаётся в слоте
+   0. Возвращаем fullscreen новичку — позиция уже конечная, и выход из
+   fullscreen не потребует свапа. Заодно снимаем токены: пока на столе
+   есть fullscreen, pre-swap запрещён. */
+static void spawn_fs_restore_new(int cmd_fd, int64_t cid) {
+  if (cmd_fd < 0 || cid <= 0 || ps_find(g_focus_ws) == nullptr)
+    return;
+  char mk_m[24], mk_s[24], mk_p[24];
+  snprintf(mk_m, sizeof mk_m, "_m%" PRId64, g_focus_ws);
+  snprintf(mk_s, sizeof mk_s, "_s%" PRId64, g_focus_ws);
+  snprintf(mk_p, sizeof mk_p, "_p%" PRId64, g_focus_ws);
+  json_object *tree = get_tree(cmd_fd);
+  if (tree == nullptr)
+    return;
+  json_object *ws = find_ws_by_id(tree, g_focus_ws);
+  bool cid_fs = false;
+  bool other_fs = false;
+  if (ws != nullptr) {
+    Tiled t;
+    memset(&t, 0, sizeof t);
+    t.master_id = -1;
+    t.stack_id = -1;
+    t.partner_id = -1;
+    collect(ws, ws, mk_m, mk_s, mk_p, &t);
+    if (t.has_fs) {
+      cid_fs = (t.fs_id == cid);
+      other_fs = !cid_fs;
+    }
+  }
+  bool ws_found = (ws != nullptr);
+  json_object_put(tree);
+  if (!ws_found || (!cid_fs && !other_fs))
+    return;
+  if (!cid_fs) {
+    char cmd[64];
+    int n = snprintf(cmd, sizeof cmd,
+                     "[con_id=%" PRId64 "] fullscreen enable", cid);
+    if (n > 0 && (size_t)n < sizeof cmd &&
+        send_standalone_cmd(cmd_fd, cmd))
+      g_fs_xfer_ms = now_ms();
+  }
+  ps_clear_all(cmd_fd);
+}
+
 static void on_win_new(int sub_fd, int cmd_fd, json_object *con, int64_t cid) {
   if (is_floating(con)) {
     center_win(cmd_fd, cid);
@@ -100,6 +159,7 @@ static void on_win_new(int sub_fd, int cmd_fd, json_object *con, int64_t cid) {
     fs_add(cid);
     promote_add(cid);
     snap_evict_all();
+    spawn_fs_restore_new(cmd_fd, cid);
     return;
   }
   spawn_note(cid);
@@ -205,6 +265,9 @@ static void on_win_fullscreen(int cmd_fd, json_object *con, int64_t cid) {
   if (jint(con, "fullscreen_mode") > 0) {
     fs_add(cid);
     snap_evict_all();
+    /* Любой fullscreen запрещает pre-swap: swap унёс бы режим на
+       соседнее окно. Вернуть токены сможет ретайл после выхода. */
+    ps_clear_all(cmd_fd);
     if (spawn_fs_candidate(cid, 1000))
       spawn_fs_entry(cid);
     if (g_debug)
@@ -217,9 +280,11 @@ static void on_win_fullscreen(int cmd_fd, json_object *con, int64_t cid) {
      нашего swap. Sway погасил флаг у новичка (или унёс его на
      прежний мастер) и присылает выход почти сразу после входа.
      Возвращаем режим новичку один раз; его повторный вход уже
-     нормально переживёт swap. */
-  if (spawn_fs_candidate(cid, 1000) && spawn_fs_entry_recent(cid, 500) &&
-      !spawn_fs_restored(cid)) {
+     нормально переживёт swap. После собственной передачи fullscreen
+     новичку выход у прежнего мастера — ожидаемый, не гонка. */
+  bool xfer_recent = g_fs_xfer_ms > 0 && now_ms() - g_fs_xfer_ms < 500;
+  if (!xfer_recent && spawn_fs_candidate(cid, 1000) &&
+      spawn_fs_entry_recent(cid, 500) && !spawn_fs_restored(cid)) {
     spawn_fs_mark_restored(cid);
     char cmd[64];
     int n = snprintf(cmd, sizeof cmd, "[con_id=%" PRId64 "] fullscreen enable",
@@ -297,14 +362,52 @@ static void handle_ws_event(int cmd_fd, json_object *ev) {
   if (ev == nullptr)
     return;
   const char *change = jstr(ev, "change");
-  if (change != nullptr && strcmp(change, "reload") == 0) {
-    /* Sway перечитал конфиг: runtime-бинды сброшены, ставить заново. */
+  if (change == nullptr)
+    return;
+  if (strcmp(change, "reload") == 0) {
+    /* Sway перечитал конфиг: runtime-бинды и for_window сброшены,
+       ставить заново. Токены на окнах пережили reload. */
     if (g_debug)
-      fprintf(stderr, "ws: reload — перехват биндов заново\n");
+      fprintf(stderr, "ws: reload — перехват биндов и правил заново\n");
     (void)binds_apply(cmd_fd);
+    json_object *tree = get_tree(cmd_fd);
+    if (tree != nullptr) {
+      ps_sync_tree(cmd_fd, tree, true);
+      json_object_put(tree);
+    }
     return;
   }
-  if (change != nullptr && strcmp(change, "focus") == 0) {
+  if (strcmp(change, "init") == 0 || strcmp(change, "rename") == 0) {
+    json_object *cur = jget(ev, "current");
+    if (cur != nullptr) {
+      int64_t id = jint(cur, "id");
+      const char *name = jstr(cur, "name");
+      /* rename: то же id, новое имя. ps_claim_ws снимет старый токен,
+         поднимет поколение и поставит правило на новое имя. Сразу
+         канонизируем стол: retile вернёт токен на мастера, иначе
+         первый спавн после переименования шёл бы медленным путём. */
+      PsRule *r = ps_claim_ws(cmd_fd, id, name);
+      if (r != nullptr && r->installed)
+        reconcile_ws(cmd_fd, id);
+    }
+    return;
+  }
+  if (strcmp(change, "move") == 0) {
+    /* Стол переехал на другой выход: имя и id прежние, правило и
+       токен остаются валидными. */
+    return;
+  }
+  if (strcmp(change, "empty") == 0) {
+    json_object *cur = jget(ev, "current");
+    int64_t id = (cur != nullptr) ? jint(cur, "id") : 0;
+    /* Токен мог уехать с последним окном: одного сброса holder мало,
+       правило ищет метку глобально и свапнуло бы новичка через выходы. */
+    PsRule *r = ps_find(id);
+    if (r != nullptr)
+      ps_clear_token(cmd_fd, r);
+    return;
+  }
+  if (strcmp(change, "focus") == 0) {
     json_object *cur = jget(ev, "current");
     int64_t id = (cur != nullptr) ? jint(cur, "id") : 0;
     if (id > 0) {

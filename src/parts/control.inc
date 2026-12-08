@@ -1,8 +1,8 @@
-/* control.inc — control-сокет демона и клиентский режим move up/down/right.
+/* control.inc — control-сокет демона и клиентский режим move up/down/right/left.
  *
  * Фрагмент единого translation unit: включается из main.c после sms.h.
  * Демон слушает Unix-сокет в $XDG_RUNTIME_DIR (override SMS_SOCKET).
- * Runtime-бинд запускает `<self> move up|down|right`; клиент спрашивает
+ * Runtime-бинд запускает `<self> move up|down|right|left`; клиент спрашивает
  * демон, можно ли сделать прямой шаг. Демон отвечает direct/fallback:
  * на direct клиент молчит, на fallback (или недоступном демоне) сам
  * шлёт нативный move в Sway — клавиша не перестаёт работать. */
@@ -204,12 +204,22 @@ static bool control_flip_focus(int cmd_fd, ControlFocus *f, bool down) {
   batch_init(&b, buf, sizeof buf);
   bool done = false;
   if (retile_direct_flip_batch(&b, &f->tiles, &p, f->mk_m, f->mk_s, f->mk_p)) {
+    char guard[GUARD_MAX];
+    bool token_added = false;
+    if (ws_guard(guard, sizeof guard, jstr(f->ws, "name")))
+      token_added =
+          ps_append_master_token(&b, f->ws_id, p.new_master, guard);
+    ps_unmark_token(cmd_fd, f->ws_id);
     if (batch_send(cmd_fd, &b)) {
+      if (token_added)
+        ps_set_holder(f->ws_id, p.new_master);
       Tiled after = f->tiles;
       retile_direct_flip_apply(&after, &p, f->ws);
       snap_store_tiles(f->ws_id, f->ws, &after);
       done = true;
     } else {
+      if (token_added)
+        ps_forget_holder(f->ws_id);
       snap_evict(f->ws_id);
     }
   } else {
@@ -234,15 +244,28 @@ static void control_swap_slots(Tiled *t, int i, int j) {
   t->rw[j] = rw;
 }
 
-static bool control_send(int cmd_fd, ControlFocus *f, CmdBatch *b) {
+static bool control_send(int cmd_fd, ControlFocus *f, CmdBatch *b,
+                         int64_t token_master) {
+  bool token_added = false;
+  if (token_master > 0) {
+    char guard[GUARD_MAX];
+    if (ws_guard(guard, sizeof guard, jstr(f->ws, "name")))
+      token_added =
+          ps_append_master_token(b, f->ws_id, token_master, guard);
+  }
   if (!b->ok) {
     batch_abort(b);
     return false;
   }
+  ps_unmark_token(cmd_fd, f->ws_id);
   if (!batch_send(cmd_fd, b)) {
+    if (token_added)
+      ps_forget_holder(f->ws_id);
     snap_evict(f->ws_id);
     return false;
   }
+  if (token_added)
+    ps_set_holder(f->ws_id, token_master);
   return true;
 }
 
@@ -270,7 +293,7 @@ static bool control_stack_edge_focus(int cmd_fd, ControlFocus *f, bool down) {
   if (!proportions_ok(t, retile_zone_width(t)))
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] resize set width %d ppt",
                   f->con_id, MASTER_PCT);
-  if (!control_send(cmd_fd, f, &b))
+  if (!control_send(cmd_fd, f, &b, f->con_id))
     return false;
 
   int64_t old = t->id[0];
@@ -304,7 +327,7 @@ static bool control_stack_inner_focus(int cmd_fd, ControlFocus *f, bool down) {
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] mark --add %s", dst, f->mk_s);
   else if (j == 1)
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] mark --add %s", f->con_id, f->mk_s);
-  if (!control_send(cmd_fd, f, &b))
+  if (!control_send(cmd_fd, f, &b, t->master_id))
     return false;
 
   control_swap_slots(t, idx, j);
@@ -313,8 +336,9 @@ static bool control_stack_inner_focus(int cmd_fd, ControlFocus *f, bool down) {
   return true;
 }
 
-/* move right из стопки без правого выхода: Sway поднимает окно в
-   мастер, а прежний мастер встаёт на его точное место с памятью _p.
+/* Зум окна стопки: Sway поднимает окно в мастер, а прежний мастер
+   встаёт на его точное место с памятью _p. Общий прямой путь для
+   move left (нативный зум) и move right без правого выхода.
    Тот же результат одним swap'ом, без нативного move. */
 static bool control_stack_zoom_focus(int cmd_fd, ControlFocus *f) {
   Tiled *t = &f->tiles;
@@ -339,7 +363,7 @@ static bool control_stack_zoom_focus(int cmd_fd, ControlFocus *f) {
   if (!proportions_ok(t, retile_zone_width(t)))
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] resize set width %d ppt",
                   f->con_id, MASTER_PCT);
-  if (!control_send(cmd_fd, f, &b))
+  if (!control_send(cmd_fd, f, &b, f->con_id))
     return false;
 
   control_swap_slots(t, 0, idx);
@@ -350,6 +374,17 @@ static bool control_stack_zoom_focus(int cmd_fd, ControlFocus *f) {
   return true;
 }
 
+/* Память `_p` пригодна для прямого возврата зума: мастер в слоте 0,
+   стол канонический, партнёр лежит в стопке. Устаревшая метка на самом
+   мастере или вне стопки сюда не проходит — для неё control_right
+   делает обычный флип с вершиной. */
+[[nodiscard]] static bool control_return_ready(const ControlFocus *f) {
+  const Tiled *t = &f->tiles;
+  return f->con_id == t->master_id && t->partner_id > 0 &&
+         t->partner_id != t->master_id && retile_canonical(f->ws, &f->tiles) &&
+         idx_of(t, t->partner_id) > 0;
+}
+
 /* move right на мастере с памятью зума `_p`: возврат к прежнему
    порядку одним swap'ом. Sway при нативном move right свапает мастера
    с вершиной стопки, а демон затем ловит событие и собирает стол
@@ -358,11 +393,9 @@ static bool control_stack_zoom_focus(int cmd_fd, ControlFocus *f) {
    `_s` переезжает на нового верха, память `_p` снимается. */
 static bool control_master_return_focus(int cmd_fd, ControlFocus *f) {
   Tiled *t = &f->tiles;
-  if (!retile_canonical(f->ws, t) || f->con_id != t->master_id)
+  if (!control_return_ready(f))
     return false;
   int ki = idx_of(t, t->partner_id);
-  if (ki <= 0 || t->partner_id == t->master_id)
-    return false;
 
   int64_t old = t->id[0];
   int64_t partner = t->partner_id;
@@ -378,7 +411,7 @@ static bool control_master_return_focus(int cmd_fd, ControlFocus *f) {
   if (!proportions_ok(t, retile_zone_width(t)))
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] resize set width %d ppt", partner,
                   MASTER_PCT);
-  if (!control_send(cmd_fd, f, &b))
+  if (!control_send(cmd_fd, f, &b, partner))
     return false;
 
   control_swap_slots(t, 0, ki);
@@ -410,7 +443,7 @@ static bool control_stack_output_focus(int cmd_fd, ControlFocus *f) {
   int64_t top = (idx == 1) ? ((t->n >= 3) ? t->id[2] : 0) : t->id[1];
   if (top > 0)
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] mark --add %s", top, f->mk_s);
-  if (!control_send(cmd_fd, f, &b))
+  if (!control_send(cmd_fd, f, &b, t->master_id))
     return false;
 
   snap_evict(f->ws_id);
@@ -447,18 +480,18 @@ static bool control_direct_move(int cmd_fd, bool down) {
   return done;
 }
 
-/* move right. На мастере — прямой возврат зума по `_p` либо swap с
-   вершиной стопки (как у нативного Sway); правый выход на это не
-   влияет. На окне стопки — один переброс на правый выход, если он
-   есть, иначе прямой зум swap'ом. Не-мастер/неканон/floating и n=1 —
-   fallback. */
+/* move right. На мастере — прямой возврат зума по пригодной `_p` либо
+   swap с вершиной стопки (как у нативного Sway); правый выход на это не
+   влияет. Устаревшая/непригодная `_p` не блокирует флип. На окне
+   стопки — один переброс на правый выход, если он есть, иначе прямой
+   зум swap'ом. Не-мастер/неканон/floating и n=1 — fallback. */
 static bool control_right(int cmd_fd) {
   ControlFocus f;
   bool done = false;
   const char *how = "fallback";
   if (control_focus(cmd_fd, &f)) {
     if (f.con_id == f.tiles.master_id) {
-      if (f.tiles.partner_id > 0) {
+      if (control_return_ready(&f)) {
         if (control_master_return_focus(cmd_fd, &f)) {
           done = true;
           how = "прямой возврат зума";
@@ -488,11 +521,34 @@ static bool control_right(int cmd_fd) {
   return done;
 }
 
+/* move left. На окне стопки — прямой зум swap'ом, как нативный Sway:
+   окно становится мастером, прежний мастер встаёт на его точный слот
+   с памятью _p. Мастер, n=1, неканон/floating/fullscreen — fallback:
+   нативный move left уносит мастер на левый выход, и прямой путь не
+   должен это блокировать. */
+static bool control_left(int cmd_fd) {
+  ControlFocus f;
+  bool done = false;
+  const char *how = "fallback";
+  if (control_focus(cmd_fd, &f)) {
+    if (f.con_id != f.tiles.master_id &&
+        control_stack_zoom_focus(cmd_fd, &f)) {
+      done = true;
+      how = "прямой зум";
+    }
+  }
+  control_focus_free(&f);
+  if (g_debug)
+    fprintf(stderr, "ctl: move left → %s\n", how);
+  return done;
+}
+
 typedef enum {
   CONTROL_MOVE_NONE = 0,
   CONTROL_MOVE_UP,
   CONTROL_MOVE_DOWN,
   CONTROL_MOVE_RIGHT,
+  CONTROL_MOVE_LEFT,
 } ControlMove;
 
 static ControlMove control_parse_move(const char *req) {
@@ -511,6 +567,8 @@ static ControlMove control_parse_move(const char *req) {
     return CONTROL_MOVE_DOWN;
   if (strcasecmp(dir, "right") == 0)
     return CONTROL_MOVE_RIGHT;
+  if (strcasecmp(dir, "left") == 0)
+    return CONTROL_MOVE_LEFT;
   return CONTROL_MOVE_NONE;
 }
 
@@ -539,6 +597,9 @@ static void control_client(int cmd_fd, int cfd) {
     break;
   case CONTROL_MOVE_RIGHT:
     direct = control_right(cmd_fd);
+    break;
+  case CONTROL_MOVE_LEFT:
+    direct = control_left(cmd_fd);
     break;
   case CONTROL_MOVE_NONE:
     break;

@@ -99,6 +99,432 @@ static void snap_evict_all(void) {
     g_snap[i].ws = 0;
 }
 
+/* ── PRE-SWAP: метка-токен для runtime-правила for_window ──
+   Правило ставится на имя стола и свапает новичка с держателем токена
+   ещё внутри view_map, до первого кадра. Токен отличается от _m тем,
+   что его можно снять при переименовании стола: старое правило остаётся
+   в Sway (удалять критерии через IPC нельзя), но без держателя оно
+   безвредно. nonce процесса не даёт правилам прошлых запусков ожить
+   после перезапуска демона. */
+#define PS_RULES_MAX 32
+
+typedef struct {
+  int64_t ws;            /* id стола; 0 = слот свободен */
+  char name[WSNAME_MAX]; /* имя, под которым стоит правило */
+  char token[64];        /* _ps<ws>_<nonce>_<gen> */
+  char temp[64];         /* _psn<ws>_<nonce>_<gen> — на время map */
+  int64_t holder;        /* где сейчас токен, 0 = неизвестно */
+  int gen;
+  bool installed;
+  bool token_live; /* токен мог остаться на окне — нужен один unmark */
+} PsRule;
+
+static PsRule g_ps[PS_RULES_MAX];
+static uint32_t g_ps_nonce;
+
+static uint32_t ps_nonce(void) {
+  if (g_ps_nonce == 0) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint32_t n = (uint32_t)getpid() * 2654435761u ^ (uint32_t)ts.tv_sec ^
+                 (uint32_t)ts.tv_nsec;
+    g_ps_nonce = (n != 0) ? n : 1;
+  }
+  return g_ps_nonce;
+}
+
+static void ps_identity(PsRule *r) {
+  snprintf(r->token, sizeof r->token, "_ps%" PRId64 "_%08" PRIx32 "_%d",
+           r->ws, ps_nonce(), r->gen);
+  snprintf(r->temp, sizeof r->temp, "_psn%" PRId64 "_%08" PRIx32 "_%d",
+           r->ws, ps_nonce(), r->gen);
+}
+
+static PsRule *ps_find(int64_t ws) {
+  if (ws <= 0)
+    return nullptr;
+  for (int i = 0; i < PS_RULES_MAX; i++)
+    if (g_ps[i].ws == ws)
+      return &g_ps[i];
+  return nullptr;
+}
+
+/* Токен принадлежит столу? После пересоздания Sway выдаёт новый id, но
+   правило и токен остаются на имя, поэтому сверка идёт по строке метки,
+   а не по числу в ней. */
+[[nodiscard]] static bool ps_owns_token(int64_t ws, const char *token) {
+  PsRule *r = ps_find(ws);
+  return r != nullptr && token != nullptr && strcmp(r->token, token) == 0;
+}
+
+static PsRule *ps_claim(int64_t ws) {
+  PsRule *r = ps_find(ws);
+  if (r != nullptr)
+    return r;
+  for (int i = 0; i < PS_RULES_MAX; i++)
+    if (g_ps[i].ws == 0) {
+      memset(&g_ps[i], 0, sizeof g_ps[i]);
+      g_ps[i].ws = ws;
+      g_ps[i].gen = 1;
+      ps_identity(&g_ps[i]);
+      return &g_ps[i];
+    }
+  return nullptr;
+}
+
+/* Разбор _ps/_psn: ws, nonce, gen. Строгий формат, чтобы не трогать
+   пользовательские метки, начинающиеся с _ps. */
+static bool parse_ps_mark(const char *s, int64_t *ws_out, uint32_t *nonce_out,
+                          bool *temp_out) {
+  if (s == nullptr || strncmp(s, "_ps", 3) != 0)
+    return false;
+  const char *p = s + 3;
+  bool temp = false;
+  if (*p == 'n') {
+    temp = true;
+    p++;
+  }
+  if (*p < '1' || *p > '9')
+    return false;
+  errno = 0;
+  char *end = nullptr;
+  long long ws = strtoll(p, &end, 10);
+  if (errno != 0 || end == p || ws <= 0 || ws > INT64_MAX || *end != '_')
+    return false;
+  p = end + 1;
+  /* Ровно наш %08x: восемь строчных hex-цифр, без знаков и 0x. */
+  uint32_t nonce = 0;
+  for (int k = 0; k < 8; k++, p++) {
+    uint32_t d;
+    if (*p >= '0' && *p <= '9')
+      d = (uint32_t)(*p - '0');
+    else if (*p >= 'a' && *p <= 'f')
+      d = (uint32_t)(*p - 'a') + 10u;
+    else
+      return false;
+    nonce = nonce * 16u + d;
+  }
+  if (nonce == 0 || *p != '_')
+    return false;
+  p++;
+  /* Ровно наш %d: без пробелов, знаков и ведущих нулей. */
+  if (*p < '1' || *p > '9')
+    return false;
+  errno = 0;
+  long long gen = strtoll(p, &end, 10);
+  if (errno != 0 || end == p || gen <= 0 || *end != '\0')
+    return false;
+  if (ws_out != nullptr)
+    *ws_out = (int64_t)ws;
+  if (nonce_out != nullptr)
+    *nonce_out = (uint32_t)nonce;
+  if (temp_out != nullptr)
+    *temp_out = temp;
+  return true;
+}
+
+/* Снять токен перед пачкой. `mark` вызывает view_execute_criteria, а
+   окно, приехавшее на стол, ещё не исполняло for_window этого стола:
+   первая же метка запустила бы pre-swap и вернула окно назад. `unmark`
+   критерии не запускает, поэтому токен убираем до всех меток пачки, а
+   хвостовая команда ps_append_master_token вернёт его мастеру.
+   Повторный вызов без живого токена (retile_all обходит все столы на
+   каждом событии) не шлёт no-op: token_live помнит, что метка могла
+   остаться после частичной пачки. Ответ success:false («No matching
+   node») здесь ожидаем и тоже гасит флаг: метки уже нет, повторять
+   нечего. */
+static void ps_unmark_token(int fd, int64_t ws) {
+  if (fd < 0)
+    return;
+  PsRule *r = ps_find(ws);
+  if (r == nullptr || r->token[0] == '\0' || (!r->token_live && r->holder == 0))
+    return;
+  char cmd[160];
+  int n = snprintf(cmd, sizeof cmd, "[con_mark=%s] unmark %s", r->token,
+                   r->token);
+  if (n > 0 && (size_t)n < sizeof cmd)
+    (void)send_standalone_cmd(fd, cmd);
+  r->holder = 0;
+  r->token_live = false;
+}
+
+/* Добавить метку токена в пачку. guard — уже собранный критерий
+   workspace="^…$" (или пустая строка): без него окно, уехавшее на
+   другой стол между GET_TREE и send, унесло бы токен с собой. true =
+   команда добавлена; после успешной отправки нужен ps_set_holder.
+   Токен добавляем и тогда, когда он уже на этом же окне: перед
+   отправкой пачки ps_unmark_token всё равно его снимет, а хвостовая
+   метка нужна, чтобы токен не потерялся после пачки. */
+[[nodiscard]] static bool ps_append_master_token(CmdBatch *b, int64_t ws,
+                                                 int64_t cid,
+                                                 const char *guard) {
+  if (b == nullptr || cid <= 0 || !b->ok)
+    return false;
+  PsRule *r = ps_find(ws);
+  if (r == nullptr || !r->installed || r->token[0] == '\0')
+    return false;
+  /* Собираем команду заранее и проверяем точную длину. Запас «на глаз»
+     (160) меньше худшего случая: guard занимает до GUARD_MAX, и
+     неудачное добавление метки обрывало бы уже собранную структурную
+     пачку. При нехватке места метку просто не добавляем — b->ok
+     остаётся валидным, токен вернёт следующий ретайл. */
+  char cmd[ONE_MAX];
+  int n;
+  if (guard != nullptr && guard[0] != '\0')
+    n = snprintf(cmd, sizeof cmd,
+                 "[con_id=%" PRId64 " %s tiling] mark --add %s", cid, guard,
+                 r->token);
+  else
+    n = snprintf(cmd, sizeof cmd, "[con_id=%" PRId64 " tiling] mark --add %s",
+                 cid, r->token);
+  if (n < 0 || (size_t)n >= sizeof cmd)
+    return false;
+  /* Та же граница, что у cmd_append: строка должна влезть вместе с
+     разделителем и NUL. */
+  if (b->off + (size_t)n + 3 >= b->cap)
+    return false;
+  batch_push(b, CMD_PLAIN, 0, cmd);
+  return b->ok;
+}
+
+static void ps_set_holder(int64_t ws, int64_t cid) {
+  PsRule *r = ps_find(ws);
+  if (r != nullptr) {
+    r->holder = (cid > 0) ? cid : 0;
+    r->token_live = true;
+  }
+}
+
+/* Пачка с токеном отправлена, но reply с ошибкой: хвостовая метка могла
+   выполниться, поэтому держателя забываем, а необходимость unmark — нет. */
+static void ps_forget_holder(int64_t ws) {
+  PsRule *r = ps_find(ws);
+  if (r != nullptr) {
+    r->holder = 0;
+    r->token_live = true;
+  }
+}
+
+/* ── Установка runtime-правила ──
+   Правило свапает новичка с держателем токена ещё в view_map, до
+   первого кадра. Метку токена правило НЕ перевешивает: при отсутствии
+   держателя swap просто падает, и правило остаётся безвредным. Токен
+   переставляет демон из spawn_fast/retile после успешного свапа.
+   resize после swap сразу ставит долю мастера: иначе после закрытия
+   fullscreen-новичка Sway оставляет доли, пересчитанные при вставке
+   третьего окна (55% → 52.7%), и retile не трогает их из-за допуска.
+   Внешние кавычки нужны, чтобы Sway сохранил в критерии весь список
+   команд, а не только первую. Это ОДИНАРНЫЕ кавычки: внутри списка
+   стоят критерии workspace="…" с двойными кавычками, и вложенные
+   двойные кавычки рвут внешнюю строку — Sway начинает резать список
+   по `;`, а `\ ` в имени стола ломает ещё и критерий. Одинарные
+   кавычки переживают вложенные двойные; имена с `'`, `"` или `\`
+   для pre-swap не поддерживаем (fallback — обычный ретайл). */
+static bool ps_rule_cmd(char *out, size_t cap, const PsRule *r,
+                        const char *guard) {
+  if (out == nullptr || cap == 0 || r == nullptr || guard == nullptr ||
+      guard[0] == '\0' || strpbrk(r->name, "'\\\"") != nullptr)
+    return false;
+  int n = snprintf(out, cap,
+                   "for_window [%s tiling] 'mark --add %s; "
+                   "[con_mark=%s %s tiling] swap container with mark %s; "
+                   "[con_mark=%s %s tiling] resize set width %d ppt; "
+                   "[con_mark=%s] unmark %s'",
+                   guard, r->temp, r->temp, guard, r->token, r->temp, guard,
+                   MASTER_PCT, r->temp, r->temp);
+  return n > 0 && (size_t)n < cap;
+}
+
+static bool ps_install(int fd, PsRule *r, const char *name) {
+  if (fd < 0 || r == nullptr || name == nullptr || name[0] == '\0')
+    return false;
+  if (r->installed && strcmp(r->name, name) == 0)
+    return true;
+  if (strlen(name) >= sizeof r->name)
+    return false;
+  char guard[GUARD_MAX];
+  if (!ws_guard(guard, sizeof guard, name))
+    return false;
+  char cmd[GUARD_MAX * 3 + 320];
+  if (!ps_rule_cmd(cmd, sizeof cmd, r, guard))
+    return false;
+  if (!send_standalone_cmd(fd, cmd)) {
+    r->installed = false;
+    return false;
+  }
+  snprintf(r->name, sizeof r->name, "%s", name);
+  r->installed = true;
+  if (g_debug)
+    fprintf(stderr, "ps: правило для ws=%" PRId64 " \"%s\" gen=%d\n", r->ws,
+            name, r->gen);
+  return true;
+}
+
+/* Снять текущий токен с окна. Ищем по метке (а не по id): так чистится
+   и метка, оставшаяся от прошлого запуска демона. Отсутствие метки —
+   штатный отказ Sway, демону он не мешает. */
+static void ps_clear_token(int fd, PsRule *r) {
+  if (fd < 0 || r == nullptr || r->token[0] == '\0')
+    return;
+  if (!r->token_live && r->holder == 0)
+    return;
+  char cmd[128];
+  int n = snprintf(cmd, sizeof cmd, "[con_mark=%s] unmark %s", r->token,
+                   r->token);
+  if (n > 0 && (size_t)n < sizeof cmd)
+    (void)send_standalone_cmd(fd, cmd);
+  r->holder = 0;
+  r->token_live = false;
+}
+
+/* Все живые токены снять: любой активный fullscreen запрещает pre-swap —
+   swap перенёс бы fullscreen_mode на соседнее окно. Вернуть токены
+   сможет ближайший ретайл после выхода из fullscreen. token_live
+   покрывает и holder == 0: частично выполненная пачка могла оставить
+   метку на окне, а holder уже сброшен. Чистые слоты не трогаем — иначе
+   вход в fullscreen шлёт unmark каждому столу. */
+static void ps_clear_all(int fd) {
+  for (int i = 0; i < PS_RULES_MAX; i++)
+    if (g_ps[i].ws > 0 && (g_ps[i].token_live || g_ps[i].holder > 0))
+      ps_clear_token(fd, &g_ps[i]);
+}
+
+/* Правило по имени: Sway пересоздаёт опустевший стол с новым id, а
+   for_window остаётся на имя (удалить его через IPC нельзя). */
+static PsRule *ps_find_name(const char *name) {
+  if (name == nullptr || name[0] == '\0')
+    return nullptr;
+  for (int i = 0; i < PS_RULES_MAX; i++)
+    if (g_ps[i].ws > 0 && strcmp(g_ps[i].name, name) == 0)
+      return &g_ps[i];
+  return nullptr;
+}
+
+/* Правило для стола: имя сменилось — старый токен снять, поколение
+   поднять. Старое правило по прежнему имени останется в Sway (удалить
+   его через IPC нельзя), но без держателя оно безвредно. */
+static PsRule *ps_claim_ws(int fd, int64_t ws, const char *name) {
+  if (fd < 0 || ws <= 0 || name == nullptr || name[0] == '\0')
+    return nullptr;
+  /* Имена, которые нельзя безопасно вставить в runtime-правило, слот не
+     занимают: иначе churn таких столов исчерпает таблицу. */
+  if (strlen(name) >= WSNAME_MAX || strpbrk(name, "'\\\"") != nullptr)
+    return nullptr;
+  PsRule *r = ps_find(ws);
+  /* Пересоздание стола: Sway выдаёт новый id, а правило и токен остаются
+     на имя. Слот по имени переиспользуем ДО выделения нового, иначе
+     каждый цикл плодил бы дубликат for_window и новый токен. */
+  if (r == nullptr) {
+    r = ps_find_name(name);
+    if (r != nullptr) {
+      /* Тот же стол после пересоздания: id новый, имя и правило прежние.
+         Токен снимаем на всякий случай и оставляем прежнюю строку —
+         установленное правило ссылается именно на неё. */
+      ps_clear_token(fd, r);
+      r->ws = ws;
+    }
+  }
+  if (r == nullptr)
+    r = ps_claim(ws);
+  if (r == nullptr) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      fprintf(stderr,
+              "sms: pre-swap: нет слота для стола id=%" PRId64 " \"%s\" "
+              "(PS_RULES_MAX=%d) — новые столы без pre-swap до перезапуска\n",
+              ws, name, PS_RULES_MAX);
+    }
+    return nullptr;
+  }
+  bool renamed = r->name[0] != '\0' && strcmp(r->name, name) != 0;
+  if (renamed) {
+    ps_clear_token(fd, r);
+    r->gen++;
+    ps_identity(r);
+    r->installed = false;
+  }
+  if (!r->installed && !ps_install(fd, r, name)) {
+    /* Не оставляем слот за правилом, которое не встало. */
+    memset(r, 0, sizeof *r);
+    return nullptr;
+  }
+  return r;
+}
+
+/* Сверка с живым деревом: завести/обновить правила для всех столов.
+   force_install — после reload Sway стёр все runtime-правила, их надо
+   поставить заново; токены при этом остаются на местах. */
+static void ps_sync_walk(int fd, json_object *n) {
+  if (n == nullptr)
+    return;
+  const char *type = jstr(n, "type");
+  if (type != nullptr && strcmp(type, "workspace") == 0) {
+    int64_t ws = jint(n, "id");
+    const char *name = jstr(n, "name");
+    ps_claim_ws(fd, ws, name);
+    return;
+  }
+  json_object *ch[2] = {jarr(n, "nodes"), jarr(n, "floating_nodes")};
+  for (int k = 0; k < 2; k++) {
+    if (ch[k] == nullptr)
+      continue;
+    size_t cnt = json_object_array_length(ch[k]);
+    for (size_t i = 0; i < cnt; i++)
+      ps_sync_walk(fd, json_object_array_get_idx(ch[k], i));
+  }
+}
+
+static void ps_sync_tree(int fd, json_object *tree, bool force_install) {
+  if (fd < 0 || tree == nullptr)
+    return;
+  if (force_install) {
+    for (int i = 0; i < PS_RULES_MAX; i++)
+      if (g_ps[i].ws > 0)
+        g_ps[i].installed = false;
+  }
+  ps_sync_walk(fd, tree);
+}
+
+/* Обход дерева на старте: снять все _ps/_psn-метки прошлых запусков.
+   Runtime-правила предыдущего демона остаются в Sway до reload, но без
+   держателя токена они ничего не свапают. */
+static void ps_boot_unmark(int fd, json_object *n) {
+  if (n == nullptr)
+    return;
+  json_object *marks = jarr(n, "marks");
+  if (marks != nullptr) {
+    size_t mc = json_object_array_length(marks);
+    for (size_t i = 0; i < mc; i++) {
+      json_object *m = json_object_array_get_idx(marks, i);
+      const char *s = m != nullptr ? json_object_get_string(m) : nullptr;
+      if (s == nullptr || !parse_ps_mark(s, nullptr, nullptr, nullptr))
+        continue;
+      char cmd[160];
+      int clen = snprintf(cmd, sizeof cmd, "[con_mark=%s] unmark %s", s, s);
+      if (clen > 0 && (size_t)clen < sizeof cmd)
+        (void)send_standalone_cmd(fd, cmd);
+    }
+  }
+  json_object *ch[2] = {jarr(n, "nodes"), jarr(n, "floating_nodes")};
+  for (int k = 0; k < 2; k++) {
+    if (ch[k] == nullptr)
+      continue;
+    size_t cnt = json_object_array_length(ch[k]);
+    for (size_t i = 0; i < cnt; i++)
+      ps_boot_unmark(fd, json_object_array_get_idx(ch[k], i));
+  }
+}
+
+/* Старт демона: не оживить правила прошлых запусков и поставить
+   правила этому. Токены расставит первый retile_all. */
+static void ps_boot(int fd, json_object *tree) {
+  if (fd < 0 || tree == nullptr)
+    return;
+  ps_boot_unmark(fd, tree);
+  ps_sync_tree(fd, tree, false);
+}
+
 /* ── Активные fullscreen-окна. Пока хотя бы одно живо, слепые пути
    молчат: Sway переносит fullscreen_mode при swap, а снимок стола
    этого не отражает. ── */
@@ -226,6 +652,35 @@ static void snap_store_tiles(int64_t wid, json_object *ws, const Tiled *t) {
   for (int i = 0; i < t->n; i++) {
     int64_t id = t->id[i];
     if (id == e->master || id == ignore)
+      continue;
+    if (si >= e->n || id != e->stack[si])
+      return false;
+    si++;
+  }
+  return si == e->n;
+}
+
+/* Снимок уже отработал pre-swap-правилом: новичок стоит в слоте 0,
+   старый мастер всё ещё держит _m, остальные окна — ровно в прежнем
+   порядке. Старый мастер может оказаться в любом месте стопки: Sway
+   вставляет новичка не всегда наверх, и swap переносит мастера в слот
+   новичка. Слепая пачка поэтому не делает первый swap, но всё равно
+   переносит мастера наверх и чинит метки; позиция уже конечная, и
+   анимация стартует слева. */
+[[nodiscard]] static bool snap_matches_preswapped(const Snap *e,
+                                                  const Tiled *t,
+                                                  json_object *ws,
+                                                  int64_t nid) {
+  if (e == nullptr || t == nullptr || e->master <= 0 || nid <= 0)
+    return false;
+  if (t->n != e->n + 2 || t->id[0] != nid || t->master_id != e->master)
+    return false;
+  if (t->parent[0] != ws || !layout_is(ws, "splith"))
+    return false;
+  int si = 0;
+  for (int i = 0; i < t->n; i++) {
+    int64_t id = t->id[i];
+    if (id == nid || id == e->master)
       continue;
     if (si >= e->n || id != e->stack[si])
       return false;

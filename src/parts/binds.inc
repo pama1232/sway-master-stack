@@ -1,9 +1,9 @@
-/* binds.inc — runtime-перехват move up/down/right в биндах Sway.
+/* binds.inc — runtime-перехват move up/down/right/left в биндах Sway.
  *
  * Фрагмент единого translation unit: включается из main.c после sms.h.
  * Конфиг юзера не трогаем: читаем GET_CONFIG, находим top-level
- * bindsym/bindcode с командой ровно «move up»/«move down»/«move right»
- * и заменяем их на runtime-бинды, ведущие в control-сокет
+ * bindsym/bindcode с командой ровно «move up»/«move down»/«move right»/
+ * «move left» и заменяем их на runtime-бинды, ведущие в control-сокет
  * демона. На выходе возвращаем исходные команды, на reload — перечитываем
  * конфиг.
  *
@@ -22,6 +22,7 @@ typedef enum {
   BIND_UP = 0,
   BIND_DOWN = 1,
   BIND_RIGHT = 2,
+  BIND_LEFT = 3,
 } BindDir;
 
 typedef struct {
@@ -273,7 +274,7 @@ static void bind_parse_set(char *line, BindVar *vars, int *nv) {
   return o > 0;
 }
 
-/* Ровно два слова move up/down/right, без хвоста. Регистр Sway не важен. */
+/* Ровно два слова move up/down/right/left, без хвоста. Регистр Sway не важен. */
 [[nodiscard]] static bool bind_move_dir(const char *cmd, BindDir *out) {
   const char *p = bind_skip_ws_c(cmd);
   char a[16], b[16];
@@ -292,6 +293,8 @@ static void bind_parse_set(char *line, BindVar *vars, int *nv) {
     *out = BIND_DOWN;
   else if (strcasecmp(b, "right") == 0)
     *out = BIND_RIGHT;
+  else if (strcasecmp(b, "left") == 0)
+    *out = BIND_LEFT;
   else
     return false;
   return true;
@@ -303,6 +306,8 @@ static const char *bind_dir_name(BindDir dir) {
     return "down";
   case BIND_RIGHT:
     return "right";
+  case BIND_LEFT:
+    return "left";
   case BIND_UP:
   default:
     return "up";

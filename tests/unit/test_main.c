@@ -67,6 +67,7 @@ static void reset_runtime(void) {
   g_debug = false;
   MASTER_PCT = 55;
   g_fs_n = 0;
+  g_retile_retry = false;
   g_recent_spawn_n = 0;
 }
 
@@ -640,6 +641,39 @@ static void test_structure_drift(void) {
   CHECK(!structure_drift(&one, nullptr));
 }
 
+/* Watchdog не лечит дрейф, пока число окон не совпало со снимком:
+   так window::new/close успевает отработать. После нескольких тиков
+   потерянное событие всё равно лечится. */
+static void test_watchdog_defer(void) {
+  memset(g_snap, 0, sizeof g_snap);
+  memset(g_wd_defer, 0, sizeof g_wd_defer);
+  Snap *a = &g_snap[0];
+  a->ws = 4;
+  a->master = 5;
+  a->n = 2; /* снимок: мастер + два окна стопки, всего 3 */
+  Snap *b = &g_snap[1];
+  b->ws = 7;
+  b->master = 9;
+  b->n = 3; /* всего 4 */
+  CHECK(!wd_defer_drift(4, 3, nullptr)); /* нет снимка — не ждём */
+  /* Два стола со спавнами в полёте не сбивают счётчики друг друга. */
+  CHECK(wd_defer_drift(4, 4, a)); /* окно появилось — пауза */
+  CHECK(wd_defer_drift(7, 5, b));
+  CHECK(wd_defer_drift(4, 4, a));
+  CHECK(wd_defer_drift(7, 5, b));
+  CHECK(wd_defer_drift(4, 4, a));
+  CHECK(wd_defer_drift(7, 5, b));
+  CHECK(!wd_defer_drift(4, 4, a)); /* событие потерялось — лечим */
+  CHECK(!wd_defer_drift(7, 5, b));
+  CHECK(!wd_defer_drift(4, 3, a)); /* всего 3 — совпало, сброс */
+  CHECK(wd_defer_drift(4, 2, a)); /* смерть в полёте — снова пауза */
+  CHECK(wd_defer_drift(4, 2, a));
+  CHECK(wd_defer_drift(4, 2, a));
+  CHECK(!wd_defer_drift(4, 2, a));
+  memset(g_snap, 0, sizeof g_snap);
+  memset(g_wd_defer, 0, sizeof g_wd_defer);
+}
+
 /* ══════════════ лечение обёртки вокруг стопки ══════════════ */
 
 static void test_stack_wrapper_heal(void) {
@@ -905,6 +939,103 @@ static void test_snapshots(void) {
   s = snap_get(4);
   CHECK(s != nullptr && s->name[0] == '\0');
   json_object_put(lw);
+}
+
+/* ══════════════ pre-swap: новичок уже в слоте мастера ══════════════ */
+
+static void test_snap_matches_preswapped(void) {
+  reset_snapshots();
+  json_object *ws = json(TREE_FIXTURE);
+  Tiled t = empty_tiled();
+  collect(ws, ws, "_m4", "_s4", "_p4", &t);
+  snap_store_tiles(4, ws, &t);
+  Snap *s = snap_get(4);
+  CHECK(s != nullptr);
+  if (s == nullptr) {
+    json_object_put(ws);
+    return;
+  }
+
+  /* Правильный pre-swap: новичок 50 в слоте 0, старый мастер 10
+     держит _m4 и стоит сразу за ним. */
+  json_object *pre = json(
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\",\"layout\":\"splith\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":50,\"type\":\"con\",\"app_id\":\"new\",\"layout\":\"none\","
+      "\"marks\":[],\"nodes\":[]},"
+      "{\"id\":11,\"type\":\"con\",\"layout\":\"splitv\",\"marks\":[],"
+      "\"nodes\":["
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"a\",\"layout\":\"none\","
+      "\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":20,\"type\":\"con\",\"app_id\":\"b\",\"layout\":\"none\","
+      "\"marks\":[\"_s4\"],\"nodes\":[]},"
+      "{\"id\":30,\"type\":\"con\",\"app_id\":\"c\",\"layout\":\"none\","
+      "\"marks\":[\"_p4\"],\"nodes\":[]}]}]}");
+  Tiled pt = empty_tiled();
+  collect(pre, pre, "_m4", "_s4", "_p4", &pt);
+  CHECK(pt.n == 4);
+  CHECK(pt.id[0] == 50 && pt.id[1] == 10);
+  CHECK(pt.master_id == 10);
+  CHECK(snap_matches_preswapped(s, &pt, pre, 50));
+
+  /* Старый мастер может остаться в любом месте стопки: Sway вставляет
+     новичка не всегда наверх, и swap переносит мастера в слот новичка.
+     Это всё ещё валидный pre-swap — пачка затем перенесёт мастера
+     наверх, поэтому первый swap пропускается. */
+  json_object *gap = json(
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\",\"layout\":\"splith\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":50,\"type\":\"con\",\"app_id\":\"new\",\"layout\":\"none\","
+      "\"marks\":[],\"nodes\":[]},"
+      "{\"id\":11,\"type\":\"con\",\"layout\":\"splitv\",\"marks\":[],"
+      "\"nodes\":["
+      "{\"id\":20,\"type\":\"con\",\"app_id\":\"b\",\"layout\":\"none\","
+      "\"marks\":[\"_s4\"],\"nodes\":[]},"
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"a\",\"layout\":\"none\","
+      "\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":30,\"type\":\"con\",\"app_id\":\"c\",\"layout\":\"none\","
+      "\"marks\":[\"_p4\"],\"nodes\":[]}]}]}");
+  Tiled gt = empty_tiled();
+  collect(gap, gap, "_m4", "_s4", "_p4", &gt);
+  CHECK(gt.n == 4);
+  CHECK(gt.id[0] == 50 && gt.id[1] == 20 && gt.master_id == 10);
+  CHECK(snap_matches_preswapped(s, &gt, gap, 50));
+
+  /* Порядок стопки под мастером тоже должен совпадать. */
+  json_object *rev = json(
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\",\"layout\":\"splith\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":50,\"type\":\"con\",\"app_id\":\"new\",\"layout\":\"none\","
+      "\"marks\":[],\"nodes\":[]},"
+      "{\"id\":11,\"type\":\"con\",\"layout\":\"splitv\",\"marks\":[],"
+      "\"nodes\":["
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"a\",\"layout\":\"none\","
+      "\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":30,\"type\":\"con\",\"app_id\":\"c\",\"layout\":\"none\","
+      "\"marks\":[\"_p4\"],\"nodes\":[]},"
+      "{\"id\":20,\"type\":\"con\",\"app_id\":\"b\",\"layout\":\"none\","
+      "\"marks\":[\"_s4\"],\"nodes\":[]}]}]}");
+  Tiled rt = empty_tiled();
+  collect(rev, rev, "_m4", "_s4", "_p4", &rt);
+  CHECK(!snap_matches_preswapped(s, &rt, rev, 50));
+
+  /* Не тот размер/мастер/слот — обычный путь. */
+  CHECK(!snap_matches_preswapped(s, &t, ws, 50));
+  Tiled bad = pt;
+  bad.master_id = 20;
+  CHECK(!snap_matches_preswapped(s, &bad, pre, 50));
+  bad = pt;
+  bad.id[0] = 20;
+  bad.id[1] = 50;
+  CHECK(!snap_matches_preswapped(s, &bad, pre, 50));
+  CHECK(!snap_matches_preswapped(nullptr, &pt, pre, 50));
+  CHECK(!snap_matches_preswapped(s, nullptr, pre, 50));
+  CHECK(!snap_matches_preswapped(s, &pt, pre, 0));
+
+  json_object_put(ws);
+  json_object_put(pre);
+  json_object_put(gap);
+  json_object_put(rev);
 }
 
 /* ══════════════ Слепое закрытие окна стопки ══════════════ */
@@ -1695,7 +1826,7 @@ static void check_spawn_fast_case(const char *label, int n, int64_t partner,
   char buf[FAST_BATCH];
   CmdBatch b;
   batch_init(&b, buf, sizeof buf);
-  spawn_build_fast(&b, &e, 50, "1", "_m4", "_s4", "_p4");
+  spawn_build_fast(&b, &e, 50, "1", "_m4", "_s4", "_p4", false);
 
   g_checks++;
   if (!b.ok || strcmp(b.buf, want) != 0) {
@@ -1942,7 +2073,7 @@ static void test_retile_batch_overflow(void) {
   CHECK(b.off > 0);
 
   uint64_t before = g_struct_sent;
-  bool ret = retile_finish(sv[0], 4, ws, &t, &ACT_NONE, before, &b);
+  bool ret = retile_finish(sv[0], 4, ws, &t, &t, &ACT_NONE, before, &b);
   CHECK(ret); /* true обязателен: reconcile повторит обход */
 
   char *sent = ipc_read_cmd(sv[1]);
@@ -1954,6 +2085,74 @@ static void test_retile_batch_overflow(void) {
   CHECK(snap_get(4) == nullptr); /* снимок недостоверен — выкинут */
   CHECK(echo_n == 0);            /* эхо всей пачки откатилось */
   CHECK(g_echo_batch_lo == g_echo_seq);
+
+  json_object_put(ws);
+  close(sv[0]);
+  close(sv[1]);
+}
+
+/* ══════════════ сверка перед send: метка уже уплыла (B4) ══════════════ */
+
+static void test_retile_presend_cancel(void) {
+  reset_runtime();
+  int sv[2] = {-1, -1};
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  if (sv[0] < 0)
+    return;
+
+  snap_store(4, "1", 1, 10, nullptr, 0);
+  CHECK(snap_get(4) != nullptr);
+
+  json_object *ws =
+      json("{\"id\":4,\"type\":\"workspace\",\"name\":\"1\","
+           "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},"
+           "\"nodes\":[{\"id\":10,\"type\":\"con\",\"app_id\":\"a\","
+           "\"layout\":\"none\",\"rect\":{\"x\":0,\"y\":0,"
+           "\"width\":1280,\"height\":720},\"marks\":[\"_m4\"],"
+           "\"nodes\":[]}]}");
+  Tiled t = empty_tiled();
+  t.n = 1;
+  t.id[0] = 10;
+  t.master_id = 10;
+  t.parent[0] = ws;
+
+  /* Свежее дерево уже другое: второе окно появилось, пока пачка
+     строилась. Адресация по _s теперь опасна — пачку слать нельзя. */
+  const char *fresh =
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\","
+      "\"layout\":\"splith\",\"rect\":{\"x\":0,\"y\":0,"
+      "\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"a\",\"layout\":\"none\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":640,\"height\":720},"
+      "\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":30,\"type\":\"con\",\"app_id\":\"b\",\"layout\":\"none\","
+      "\"rect\":{\"x\":640,\"y\":0,\"width\":640,\"height\":720},"
+      "\"nodes\":[]}]}";
+  CHECK(ipc_send(sv[1], GET_TREE, fresh, strlen(fresh)));
+
+  char buf[96];
+  CmdBatch b;
+  batch_init(&b, buf, sizeof buf);
+  BATCH_MOVEF(&b, 20, "[con_id=20] move container to mark _s4");
+  CHECK(b.ok);
+
+  bool ret = retile_finish(sv[0], 4, ws, &t, &t, &ACT_NONE, 0, &b);
+  CHECK(ret);
+  CHECK(g_retile_retry);
+  CHECK(!b.ok); /* пачка отменена, а не отправлена префиксом */
+
+  uint32_t type = 0;
+  size_t len = 0;
+  uint8_t *req = ipc_recv(sv[1], &type, &len);
+  CHECK(req != nullptr);
+  CHECK(type == GET_TREE);
+  free(req);
+
+  struct pollfd pfd = {.fd = sv[1], .events = POLLIN, .revents = 0};
+  CHECK(poll(&pfd, 1, 0) == 0); /* RUN_COMMAND с меткой не ушёл */
+
+  CHECK(snap_get(4) == nullptr); /* снимок по старому дереву выкинут */
+  CHECK(echo_n == 0);
 
   json_object_put(ws);
   close(sv[0]);
@@ -2037,9 +2236,88 @@ static void test_exact_zoom_no_unmark(void) {
             "[con_id=20] mark --add _m4; "
             "[con_id=10] mark --add _p4; "
             "[con_id=10] move container to mark _s4");
+  /* Пачка уже сделала 20 мастером: t обязан это отражать, иначе
+     retile_finish повесит pre-swap токен на 10 и потребует reconcile. */
+  CHECK(t.id[0] == 20);
+  CHECK(t.master_id == 20);
 
   json_object_put(ws);
   json_object_put(sc);
+}
+
+/* ══════════════ возврат мастера: соседний слот без swap ══════════════ */
+
+static void test_retile_demote_return_noswap(void) {
+  reset_runtime();
+
+  /* Сырой move right после точного зума: Sway вставил мастера 7 ровно
+     перед держателем _p (10). Swap соседей не нужен — move left 10
+     оставляет 7 на том же месте. */
+  json_object *adj = json(
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\",\"layout\":\"splitv\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":9,\"type\":\"con\",\"layout\":\"splitv\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":6,\"type\":\"con\",\"app_id\":\"4\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[\"_s4\"],\"nodes\":[]},"
+      "{\"id\":7,\"type\":\"con\",\"app_id\":\"3\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"5\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[\"_p4\"],\"nodes\":[]},"
+      "{\"id\":8,\"type\":\"con\",\"app_id\":\"2\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[],\"nodes\":[]},"
+      "{\"id\":11,\"type\":\"con\",\"app_id\":\"1\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[],\"nodes\":[]}]}]}");
+  Tiled t = empty_tiled();
+  collect(adj, adj, "_m4", "_s4", "_p4", &t);
+  CHECK(t.n == 5);
+  CHECK(t.master_id == 7);
+  CHECK(t.partner_id == 10);
+
+  char buf[RETILE_BATCH];
+  CmdBatch b;
+  batch_init(&b, buf, sizeof buf);
+  CHECK(retile_demote_master(adj, &t, 1, 7, "_m4", "_s4", "_p4", &b));
+  CHECK(b.ok);
+  CHECK(strstr(b.buf, "swap container") == nullptr);
+  CHECK_STR(b.buf,
+            "[con_id=10] move left; "
+            "[con_id=10] mark --add _m4; "
+            "[con_id=10] unmark _p4; "
+            "[con_id=10] resize set width 55 ppt");
+  CHECK(t.id[0] == 10);
+  CHECK(t.master_id == 10);
+  json_object_put(adj);
+
+  /* _p не соседний с мастером: swap по-прежнему нужен. */
+  json_object *gap = json(
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\",\"layout\":\"splitv\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":9,\"type\":\"con\",\"layout\":\"splitv\","
+      "\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"nodes\":["
+      "{\"id\":6,\"type\":\"con\",\"app_id\":\"4\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[\"_s4\"],\"nodes\":[]},"
+      "{\"id\":7,\"type\":\"con\",\"app_id\":\"3\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":8,\"type\":\"con\",\"app_id\":\"2\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[],\"nodes\":[]},"
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"5\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[\"_p4\"],\"nodes\":[]},"
+      "{\"id\":11,\"type\":\"con\",\"app_id\":\"1\",\"layout\":\"none\","
+      "\"rect\":{\"width\":628,\"height\":170},\"marks\":[],\"nodes\":[]}]}]}");
+  t = empty_tiled();
+  collect(gap, gap, "_m4", "_s4", "_p4", &t);
+  CHECK(t.n == 5);
+  batch_init(&b, buf, sizeof buf);
+  CHECK(retile_demote_master(gap, &t, 1, 7, "_m4", "_s4", "_p4", &b));
+  CHECK(b.ok);
+  CHECK_STR(b.buf,
+            "[con_id=7] swap container with con_id 10; "
+            "[con_id=10] move left; "
+            "[con_id=10] mark --add _m4; "
+            "[con_id=10] unmark _p4; "
+            "[con_id=10] resize set width 55 ppt");
+  json_object_put(gap);
 }
 
 /* ══════════════ флип видит однослойную обёртку (n=2 move up) ══════════════ */
@@ -2154,6 +2432,8 @@ static void test_flip_batch_minimal(void) {
             "[con_id=9] mark --add _s4; "
             "[con_id=7] resize set width 55 ppt");
   CHECK(strstr(b.buf, "move container to mark") == nullptr);
+  CHECK(t.id[0] == 7);
+  CHECK(t.master_id == 7);
   json_object_put(up);
 
   /* n=4, сырой move down: новый мастер уже первый, но порядок
@@ -2185,6 +2465,8 @@ static void test_flip_batch_minimal(void) {
             "[con_id=7] mark --add _s4; "
             "[con_id=5] resize set width 55 ppt");
   CHECK(strstr(b.buf, "move container to mark") == nullptr);
+  CHECK(t.id[0] == 5);
+  CHECK(t.master_id == 5);
   json_object_put(down);
 
   /* n=2, сырой move up: окно стопки в однослойной обёртке.
@@ -2215,6 +2497,8 @@ static void test_flip_batch_minimal(void) {
             "[con_id=6] mark --add _s4; "
             "[con_id=6] split none; "
             "[con_id=5] resize set width 55 ppt");
+  CHECK(t.id[0] == 5);
+  CHECK(t.master_id == 5);
   json_object_put(n2up);
 
   /* n=2, сырой move down: обёртка вокруг нижнего окна. Результат
@@ -2243,6 +2527,8 @@ static void test_flip_batch_minimal(void) {
             "[con_id=6] mark --add _s4; "
             "[con_id=6] split none; "
             "[con_id=5] resize set width 55 ppt");
+  CHECK(t.id[0] == 5);
+  CHECK(t.master_id == 5);
   json_object_put(n2down);
 }
 
@@ -2523,10 +2809,13 @@ static void test_master_right_plan(void) {
   collect(ws, ws, "_m4", "_s4", "_p4", &t);
   CHECK(retile_master_right_plan(root, ws, &t, 9) == RETILE_RIGHT_FLIP);
 
-  /* Память зума `_p` приоритетнее swap'а: move right обязан вернуть
-     окно на прежнее место нативным путём. */
+  /* Память `_p` не отменяет план: приоритет возврата зума живёт в
+     control_right, а устаревшая/непригодная метка не должна отдавать
+     жест нативному move. Флип сам перевесит `_p` на прежнего мастера. */
   t.partner_id = 5;
-  CHECK(retile_master_right_plan(root, ws, &t, 9) == RETILE_RIGHT_NONE);
+  CHECK(retile_master_right_plan(root, ws, &t, 9) == RETILE_RIGHT_FLIP);
+  t.partner_id = 9;
+  CHECK(retile_master_right_plan(root, ws, &t, 9) == RETILE_RIGHT_FLIP);
   json_object_put(root);
 }
 
@@ -2543,12 +2832,13 @@ static void test_bind_plans(void) {
       "bindsym --release --no-warn $alt+k move up\n"
       "bindcode 82 move up\n"
       "bindsym $mod+Shift+Right move right\n"
+      "bindsym $mod+Shift+Left move left\n"
       "bindsym $mod+Shift+x exec foo\n"
       "mode \"resize\" {\n"
       "  bindsym $mod+Shift+Up move up\n"
       "}\n";
   bind_plan_parse(cfg, &p);
-  CHECK(p.n == 5);
+  CHECK(p.n == 6);
   CHECK_STR(p.item[0].keyword, "bindsym");
   CHECK_STR(p.item[0].key, "Mod4+Shift+Up");
   CHECK_STR(p.item[0].flags, "");
@@ -2561,9 +2851,11 @@ static void test_bind_plans(void) {
   CHECK_STR(p.item[3].key, "82");
   CHECK_STR(p.item[4].key, "Mod4+Shift+Right");
   CHECK(p.item[4].dir == BIND_RIGHT);
+  CHECK_STR(p.item[5].key, "Mod4+Shift+Left");
+  CHECK(p.item[5].dir == BIND_LEFT);
 
   /* last-wins: поздний обычный бинд отменяет перехват, поздний move —
-     перекрывает ранний. move left не перехватывается, но тоже вытесняет. */
+     перекрывает ранний. move left перехватывается наравне с остальными. */
   bind_plan_parse("bindsym X move up\nbindsym X exec foo\n", &p);
   CHECK(p.n == 0);
   bind_plan_parse("bindsym X exec foo\nbindsym X move down\n", &p);
@@ -2571,7 +2863,7 @@ static void test_bind_plans(void) {
   bind_plan_parse("bindsym X move up\nbindsym X move down\n", &p);
   CHECK(p.n == 1 && p.item[0].dir == BIND_DOWN);
   bind_plan_parse("bindsym X move up\nbindsym X move left\n", &p);
-  CHECK(p.n == 0);
+  CHECK(p.n == 1 && p.item[0].dir == BIND_LEFT);
   bind_plan_parse("bindsym X move right\nbindsym X move right\n", &p);
   CHECK(p.n == 1 && p.item[0].dir == BIND_RIGHT);
 
@@ -2630,6 +2922,15 @@ static void test_bind_plans(void) {
   CHECK(bind_build_restore_cmd(&e, cmd, sizeof cmd));
   CHECK_STR(cmd, "bindsym --release Mod4+Shift+Up move right");
 
+  e.dir = BIND_LEFT;
+  CHECK(bind_build_apply_cmd(&e, "/run/sms.sock", "/usr/bin/sms", cmd,
+                             sizeof cmd));
+  CHECK_STR(cmd,
+            "bindsym --release Mod4+Shift+Up exec --no-startup-id "
+            "SMS_SOCKET=/run/sms.sock /usr/bin/sms move left");
+  CHECK(bind_build_restore_cmd(&e, cmd, sizeof cmd));
+  CHECK_STR(cmd, "bindsym --release Mod4+Shift+Up move left");
+
   CHECK(!bind_path_safe("/run/with space.sock"));
   CHECK(!bind_path_safe("relative.sock"));
   CHECK(!bind_path_safe("/run/$(id).sock"));
@@ -2638,7 +2939,321 @@ static void test_bind_plans(void) {
   CHECK(!bind_key_safe("Mod4+Shift Up"));
 }
 
+/* ══════════════ разбор move-запроса control-сокета ══════════════ */
+
+static void test_control_parse_move(void) {
+  CHECK(control_parse_move("move up") == CONTROL_MOVE_UP);
+  CHECK(control_parse_move("move down") == CONTROL_MOVE_DOWN);
+  CHECK(control_parse_move("move right") == CONTROL_MOVE_RIGHT);
+  CHECK(control_parse_move("move left") == CONTROL_MOVE_LEFT);
+  CHECK(control_parse_move("move LEFT") == CONTROL_MOVE_LEFT);
+  CHECK(control_parse_move("move left\n") == CONTROL_MOVE_LEFT);
+  CHECK(control_parse_move("move   left  \n") == CONTROL_MOVE_LEFT);
+  CHECK(control_parse_move("move left extra") == CONTROL_MOVE_NONE);
+  CHECK(control_parse_move("move left;") == CONTROL_MOVE_NONE);
+  CHECK(control_parse_move("move") == CONTROL_MOVE_NONE);
+  CHECK(control_parse_move("") == CONTROL_MOVE_NONE);
+  CHECK(control_parse_move("left") == CONTROL_MOVE_NONE);
+}
+
 /* ══════════════ разбор меток демона ══════════════ */
+
+static void test_ps_rule_guard(void) {
+  memset(g_ps, 0, sizeof g_ps);
+  g_ps_nonce = 0;
+  PsRule *r = ps_claim(4);
+  CHECK(r != nullptr);
+  if (r == nullptr)
+    return;
+  snprintf(r->name, sizeof r->name, "1");
+  r->installed = true;
+  r->holder = 50;
+
+  char rule[GUARD_MAX * 3 + 320];
+  CHECK(ps_rule_cmd(rule, sizeof rule, r, "workspace=\"^1$\""));
+  /* Внешняя строка — одинарные кавычки: внутри лежат workspace="…". */
+  CHECK(strstr(rule, "tiling] 'mark --add") != nullptr);
+  CHECK(rule[strlen(rule) - 1] == '\'');
+  /* swap и resize перепроверяют стол: окно могло уехать между
+     сбором критериев и исполнением правила. */
+  CHECK(strstr(rule, " workspace=\"^1$\" tiling] swap container with mark") !=
+        nullptr);
+  CHECK(strstr(rule, " workspace=\"^1$\" tiling] resize set width") != nullptr);
+  /* unmark без гварда: временная метка снимается всегда. */
+  char unmark[160];
+  snprintf(unmark, sizeof unmark, "[con_mark=%s] unmark %s", r->temp, r->temp);
+  CHECK(strstr(rule, unmark) != nullptr);
+
+  /* Имя с пробелами: внешние одинарные кавычки держат вложенные
+     двойные, правило собирается. */
+  snprintf(r->name, sizeof r->name, "lab renamed workspace");
+  CHECK(ps_rule_cmd(rule, sizeof rule, r,
+                    "workspace=\"^lab\\ renamed\\ workspace$\""));
+  CHECK(strstr(rule, "workspace=\"^lab\\ renamed\\ workspace$\"") != nullptr);
+
+  /* Имя с кавычкой или бэкслэшем ломает внешнюю строку — pre-swap
+     отключается, остаётся обычный ретайл. */
+  snprintf(r->name, sizeof r->name, "bad'name");
+  CHECK(!ps_rule_cmd(rule, sizeof rule, r, "workspace=\"^bad'name$\""));
+  snprintf(r->name, sizeof r->name, "bad\\name");
+  CHECK(!ps_rule_cmd(rule, sizeof rule, r, "workspace=\"^bad\\\\name$\""));
+  snprintf(r->name, sizeof r->name, "bad\"name");
+  CHECK(!ps_rule_cmd(rule, sizeof rule, r, "workspace=\"^bad\\\"name$\""));
+
+  /* Даже если токен уже на этом окне, хвостовая метка добавляется:
+     batch_send сначала снимает токен, потом пачка возвращает его. */
+  char buf[512];
+  CmdBatch b;
+  batch_init(&b, buf, sizeof buf);
+  CHECK(ps_append_master_token(&b, 4, 50, "workspace=\"^1$\""));
+  CHECK(strstr(buf, r->token) != nullptr);
+  CHECK(b.ok);
+
+  /* Метка не влезает — пачка остаётся целой, структурные команды не
+     отменяются. Старый запас в 160 байт пропускал такую попытку и
+     ронял b->ok, хотя команде с длинным гвардом нужно больше. */
+  char tight[512];
+  CmdBatch tb;
+  batch_init(&tb, tight, sizeof tight);
+  BATCH_APPENDF(&tb, "[con_id=20] move left");
+  CHECK(tb.ok);
+  size_t filler = tb.off;
+  char long_guard[GUARD_MAX];
+  memset(long_guard, 'a', 200);
+  long_guard[200] = '\0';
+  tb.cap = tb.off + 200; /* старая проверка считала, что места хватает */
+  CHECK(!ps_append_master_token(&tb, 4, 50, long_guard));
+  CHECK(tb.ok);
+  CHECK(tb.off == filler);
+  CHECK_STR(tight, "[con_id=20] move left");
+
+  /* Ровно впритык (без запаса на разделитель и NUL) — отказ без порчи
+     пачки. */
+  char want[ONE_MAX];
+  int need = snprintf(want, sizeof want,
+                      "[con_id=50 workspace=\"^1$\" tiling] mark --add %s",
+                      r->token);
+  CHECK(need > 0);
+  CmdBatch eb;
+  char exact[ONE_MAX];
+  batch_init(&eb, exact, sizeof exact);
+  eb.cap = (size_t)need + 3;
+  CHECK(!ps_append_master_token(&eb, 4, 50, "workspace=\"^1$\""));
+  CHECK(eb.ok);
+  CHECK(eb.off == 0);
+
+  /* С запасом в один байт — влезает и ставится. */
+  CmdBatch fb;
+  char fit[ONE_MAX];
+  batch_init(&fb, fit, sizeof fit);
+  fb.cap = (size_t)need + 4;
+  CHECK(ps_append_master_token(&fb, 4, 50, "workspace=\"^1$\""));
+  CHECK(fb.ok);
+  CHECK(strstr(fit, r->token) != nullptr);
+
+  memset(g_ps, 0, sizeof g_ps);
+}
+
+/* Снятие всех токенов перед fullscreen: даже если holder уже сброшен,
+   метка могла остаться после частично выполненной пачки. */
+static void test_ps_clear_all(void) {
+  memset(g_ps, 0, sizeof g_ps);
+  g_ps_nonce = 0;
+  PsRule *a = ps_claim(4);
+  PsRule *b = ps_claim(7);
+  PsRule *c = ps_claim(9);
+  CHECK(a != nullptr && b != nullptr && c != nullptr);
+  if (a == nullptr || b == nullptr || c == nullptr)
+    return;
+  snprintf(a->name, sizeof a->name, "1");
+  snprintf(b->name, sizeof b->name, "2");
+  snprintf(c->name, sizeof c->name, "3");
+  a->installed = true;
+  b->installed = true;
+  c->installed = true;
+  a->holder = 50;
+  a->token_live = true;
+  /* Пачка частично выполнилась: holder забыт, но метка могла остаться. */
+  b->holder = 0;
+  b->token_live = true;
+  /* c — чистый слот: unmark ему не нужен. */
+
+  int sv[2] = {-1, -1};
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  if (sv[0] < 0)
+    return;
+  CHECK(ipc_preload_ok(sv[1]));
+  CHECK(ipc_preload_ok(sv[1]));
+
+  ps_clear_all(sv[0]);
+  CHECK(a->holder == 0 && b->holder == 0 && c->holder == 0);
+  CHECK(!a->token_live && !b->token_live && !c->token_live);
+
+  char *ca = ipc_read_cmd(sv[1]);
+  CHECK(ca != nullptr);
+  if (ca != nullptr) {
+    CHECK(strstr(ca, a->token) != nullptr);
+    free(ca);
+  }
+  /* Вторая команда должна быть, хотя holder у b уже 0. */
+  struct pollfd pfd = {.fd = sv[1], .events = POLLIN, .revents = 0};
+  CHECK(poll(&pfd, 1, 0) == 1);
+  if (pfd.revents & POLLIN) {
+    char *cb = ipc_read_cmd(sv[1]);
+    CHECK(cb != nullptr);
+    if (cb != nullptr) {
+      CHECK(strstr(cb, b->token) != nullptr);
+      free(cb);
+    }
+  }
+  /* Чистый c не должен получить третью команду. */
+  pfd.revents = 0;
+  CHECK(poll(&pfd, 1, 0) == 0);
+
+  close(sv[0]);
+  close(sv[1]);
+  memset(g_ps, 0, sizeof g_ps);
+}
+
+/* Разбор _ps/_psn — ровно наши форматы: без пробелов, знаков, 0x,
+   верхнего регистра и ведущих нулей. */
+static void test_parse_ps_mark_strict(void) {
+  int64_t ws = 0;
+  uint32_t nonce = 0;
+  bool temp = false;
+  CHECK(parse_ps_mark("_ps4_0000abcd_1", &ws, &nonce, &temp));
+  CHECK(ws == 4 && nonce == 0xabcd && !temp);
+  CHECK(parse_ps_mark("_psn12_1a2b3c4d_7", &ws, &nonce, &temp));
+  CHECK(ws == 12 && nonce == 0x1a2b3c4d && temp);
+
+  CHECK(!parse_ps_mark("_ps4_+1_1", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_ 1_1", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_0x10_1", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_0000ABCD_1", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_0_1", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_1_+2", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_1_ 2", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_1_02", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_1_0", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps04_1_1", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_ps4_1_1x", nullptr, nullptr, nullptr));
+  CHECK(!parse_ps_mark("_psomething", nullptr, nullptr, nullptr));
+}
+
+/* Пустой unmark не должен повторяться на каждом ретайле: token_live
+   взводится, когда метка могла остаться, и гасится после одной попытки. */
+static void test_ps_unmark_token_live(void) {
+  memset(g_ps, 0, sizeof g_ps);
+  g_ps_nonce = 0;
+  PsRule *r = ps_claim(4);
+  CHECK(r != nullptr);
+  if (r == nullptr)
+    return;
+  snprintf(r->name, sizeof r->name, "1");
+  r->installed = true;
+
+  int sv[2] = {-1, -1};
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  if (sv[0] < 0)
+    return;
+
+  struct pollfd pfd = {.fd = sv[1], .events = POLLIN, .revents = 0};
+  ps_unmark_token(sv[0], 4);
+  CHECK(poll(&pfd, 1, 0) == 0); /* чисто — команды нет */
+
+  r->token_live = true;
+  CHECK(ipc_preload_ok(sv[1]));
+  ps_unmark_token(sv[0], 4);
+  CHECK(!r->token_live && r->holder == 0);
+  char *cmd = ipc_read_cmd(sv[1]);
+  CHECK(cmd != nullptr);
+  if (cmd != nullptr) {
+    CHECK(strstr(cmd, r->token) != nullptr);
+    free(cmd);
+  }
+  pfd.revents = 0;
+  ps_unmark_token(sv[0], 4);
+  CHECK(poll(&pfd, 1, 0) == 0); /* повторный вызов молчит */
+
+  /* holder без token_live — тоже повод снять (метка от прошлой пачки). */
+  r->holder = 50;
+  CHECK(ipc_preload_ok(sv[1]));
+  ps_unmark_token(sv[0], 4);
+  CHECK(r->holder == 0);
+  cmd = ipc_read_cmd(sv[1]);
+  CHECK(cmd != nullptr);
+  free(cmd);
+
+  close(sv[0]);
+  close(sv[1]);
+  memset(g_ps, 0, sizeof g_ps);
+}
+
+/* Sway пересоздаёт пустой стол с новым id: слот и токен переиспользуются
+   по имени, иначе после 32 пересозданий pre-swap молча выключается. */
+static void test_ps_claim_name_reuse(void) {
+  memset(g_ps, 0, sizeof g_ps);
+  g_ps_nonce = 0;
+
+  int sv[2] = {-1, -1};
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  if (sv[0] < 0)
+    return;
+
+  /* Имя, которое нельзя вставить в правило, не занимает слот. */
+  CHECK(ps_claim_ws(sv[0], 42, "bad'name") == nullptr);
+  CHECK(ps_find(42) == nullptr);
+
+  /* Пересоздание при свободной таблице: слот и правило переиспользуются
+     по имени, дубликат for_window не ставится. */
+  CHECK(ipc_preload_ok(sv[1]));
+  PsRule *a = ps_claim_ws(sv[0], 3000, "reborn");
+  CHECK(a != nullptr);
+  if (a == nullptr)
+    return;
+  char *inst = ipc_read_cmd(sv[1]);
+  CHECK(inst != nullptr);
+  if (inst != nullptr) {
+    CHECK(strstr(inst, "for_window") != nullptr);
+    free(inst);
+  }
+  PsRule *b = ps_claim_ws(sv[0], 3001, "reborn");
+  CHECK(b == a);
+  CHECK(b != nullptr && b->ws == 3001);
+  CHECK(b != nullptr && b->installed);
+  struct pollfd p0 = {.fd = sv[1], .events = POLLIN, .revents = 0};
+  CHECK(poll(&p0, 1, 0) == 0); /* новых правил не ставили */
+  memset(g_ps, 0, sizeof g_ps);
+
+  bool filled = true;
+  for (int i = 0; i < PS_RULES_MAX; i++)
+    filled = (ps_claim(1000 + i) != nullptr) && filled;
+  CHECK(filled);
+  PsRule *old = ps_find(1000);
+  CHECK(old != nullptr);
+  if (old == nullptr)
+    return;
+  snprintf(old->name, sizeof old->name, "3");
+  old->installed = true;
+  char tok[64];
+  snprintf(tok, sizeof tok, "%s", old->token);
+
+  PsRule *r = ps_claim_ws(sv[0], 2000, "3");
+  CHECK(r == old);
+  CHECK(r != nullptr && r->ws == 2000);
+  if (r != nullptr)
+    CHECK_STR(r->token, tok);
+  CHECK(r != nullptr && r->installed);
+  struct pollfd pfd = {.fd = sv[1], .events = POLLIN, .revents = 0};
+  CHECK(poll(&pfd, 1, 0) == 0); /* новых правил не ставили */
+
+  /* Новое имя при полной таблице — отказ (с одноразовым warning). */
+  CHECK(ps_claim_ws(sv[0], 2001, "brand-new") == nullptr);
+
+  close(sv[0]);
+  close(sv[1]);
+  memset(g_ps, 0, sizeof g_ps);
+}
 
 static void test_parse_daemon_mark(void) {
   struct {
@@ -2692,9 +3307,11 @@ int main(void) {
   test_proportions();
   test_master_out_of_slot();
   test_structure_drift();
+  test_watchdog_defer();
   test_stack_wrapper_heal();
   test_dead_master_ws();
   test_snapshots();
+  test_snap_matches_preswapped();
   test_close_fast();
   test_echo();
   test_cmd_builders();
@@ -2704,14 +3321,22 @@ int main(void) {
   test_retile_unmark_foreign();
   test_spawn_fs_race();
   test_retile_batch_overflow();
+  test_retile_presend_cancel();
   test_retile_partner_snapshot();
   test_exact_zoom_no_unmark();
+  test_retile_demote_return_noswap();
   test_flip_tiles_on_ws();
   test_flip_batch_minimal();
   test_direct_flip_plan();
   test_master_right_plan();
   test_bind_plans();
+  test_control_parse_move();
   test_parse_daemon_mark();
+  test_ps_rule_guard();
+  test_ps_clear_all();
+  test_parse_ps_mark_strict();
+  test_ps_unmark_token_live();
+  test_ps_claim_name_reuse();
   test_parse_json_exact();
   test_output_right_of();
   test_is_marked_daemon();

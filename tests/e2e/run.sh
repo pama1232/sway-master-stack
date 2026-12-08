@@ -281,6 +281,41 @@ t_master_scratchpad() {
     "scratchpad show: стопка не изменилась"
 }
 
+# Возврат из скретчпада в тайлинг: плавающим должен остаться только
+# вернувшийся новичок (до переключения), а после `floating disable` —
+# ни одного. Второе окно стопки не должно всплыть вместе с ним.
+t_scratchpad_toggle() {
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_spawn_until 3 3 || return 1
+  e2e_spawn_until 4 4 || return 1
+  e2e_wait_master "$(e2e_app 4)" || return 1
+
+  e2e_focus_app "$(e2e_app 4)" || return 1
+  swaymsg 'move scratchpad' >/dev/null 2>&1 || true
+  e2e_wait_leaf 3 || return 1
+  e2e_wait_master "$(e2e_app 3)" || return 1
+
+  swaymsg 'scratchpad show' >/dev/null 2>&1 || true
+  e2e_settle
+  e2e_check_eq "$(e2e_floating_apps)" "$(e2e_app 4)" \
+    "скретчпад show: плавает только вернувшееся окно"
+
+  # Возврат в тайлинг. Если демон ошибётся, вместе с ним всплывёт
+  # ещё одно окно стопки и leaf_count останется 3.
+  e2e_focus_app "$(e2e_app 4)" || return 1
+  swaymsg 'floating disable' >/dev/null 2>&1 || true
+  e2e_wait_leaf 4 || return 1
+  e2e_wait_master "$(e2e_app 4)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 3) $(e2e_app 2) $(e2e_app 1)" || return 1
+  e2e_check_eq "$(e2e_floating_apps)" "" \
+    "скретчпад toggle: лишних плавающих нет"
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 4)" \
+    "скретчпад toggle: окно стало мастером"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 3) $(e2e_app 2) $(e2e_app 1)" \
+    "скретчпад toggle: порядок стопки"
+}
+
 # Fullscreen-спавн: Sway применяет for_window до focus, а swap переносит
 # fullscreen_mode на второй контейнер. Демон обязан не трогать стол, пока
 # окно в fullscreen, сохранить канон под ним и промоутировать окно после
@@ -376,6 +411,121 @@ t_zoom() {
   e2e_wait_master "$(e2e_app 3)" || return 1
   e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 2) $(e2e_app 1)" \
     "возврат вершины: порядок восстановлен"
+}
+
+# Прямой move left: окно стопки становится мастером одним swap'ом,
+# прежний мастер встаёт на его точный слот с _p. Проверяем n=2, низ и
+# вершину стопки, возврат move right и отсутствие нативного move.
+t_left_direct() {
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_check_eq "$(e2e_stack_layout)" none "left direct n=2: плоский канон"
+
+  local log=$E2E_DAEMON_LOG lines after wsid mk_m mk_s mk_p
+  wsid=$(e2e_ws_id)
+  mk_m="_m$wsid"
+  mk_s="_s$wsid"
+  mk_p="_p$wsid"
+
+  # n=2: окно стопки -> мастер, прежний мастер -> стопка.
+  e2e_focus_app "$(e2e_app 1)" || return 1
+  lines=$(wc -l <"$log")
+  e2e_direct_move left
+  e2e_wait_master "$(e2e_app 1)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 2)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 1)" "left direct n=2: мастер"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 2)" "left direct n=2: стопка"
+  e2e_check_eq "$(e2e_stack_layout)" none "left direct n=2: layout"
+  e2e_check_mark "$(e2e_app 1)" "$mk_m" "left direct n=2: _m на новом мастере"
+  e2e_check_mark "$(e2e_app 2)" "$mk_p" "left direct n=2: _p на прежнем мастере"
+  e2e_check_mark "$(e2e_app 2)" "$mk_s" "left direct n=2: _s на стопке"
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move left → прямой зум' <<<"$after" \
+    && echo true)" "left direct n=2: прямой зум"
+  e2e_check_true "$(grep -q 'swap container with con_id' <<<"$after" \
+    && echo true)" "left direct n=2: swap-пачка"
+  e2e_check_true "$(grep -q 'cmd: .*\] move left' <<<"$after" || echo true)" \
+    "left direct n=2: нативного move нет"
+
+  # Возврат move right по _p.
+  e2e_focus_app "$(e2e_app 1)" || return 1
+  e2e_direct_move right
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 1)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 2)" \
+    "left direct n=2: возврат мастера"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 1)" \
+    "left direct n=2: возврат стопки"
+  e2e_check_no_mark "$(e2e_app 2)" "$mk_p" "left direct n=2: _p снят"
+  e2e_check_mark "$(e2e_app 1)" "$mk_s" "left direct n=2: _s на вершине"
+
+  # Третье окно — обычный канон: мастер app3, стопка app2 app1.
+  e2e_spawn_until 3 3 || return 1
+  e2e_wait_master "$(e2e_app 3)" || return 1
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 2) $(e2e_app 1)" \
+    "left direct: исходная стопка"
+
+  # Низ стопки: прямой зум, прежний мастер встаёт на его слот.
+  e2e_focus_app "$(e2e_app 1)" || return 1
+  lines=$(wc -l <"$log")
+  e2e_direct_move left
+  e2e_wait_master "$(e2e_app 1)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 2) $(e2e_app 3)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 1)" "left direct низ: мастер"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 2) $(e2e_app 3)" \
+    "left direct низ: порядок стопки"
+  e2e_check_mark "$(e2e_app 1)" "$mk_m" "left direct низ: _m"
+  e2e_check_mark "$(e2e_app 3)" "$mk_p" "left direct низ: _p"
+  e2e_check_mark "$(e2e_app 2)" "$mk_s" "left direct низ: _s на вершине"
+  e2e_check_no_mark "$(e2e_app 3)" "$mk_s" \
+    "left direct низ: у прежнего мастера нет _s"
+  e2e_check_rect "$(e2e_app 1)" width 704 2 "left direct низ: мастер 55%"
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move left → прямой зум' <<<"$after" \
+    && echo true)" "left direct низ: прямой зум"
+  e2e_check_true "$(grep -q 'swap container with con_id' <<<"$after" \
+    && echo true)" "left direct низ: swap-пачка"
+  e2e_check_true "$(grep -q 'cmd: .*\] move left' <<<"$after" || echo true)" \
+    "left direct низ: нативного move нет"
+
+  # Возврат move right по _p.
+  e2e_focus_app "$(e2e_app 1)" || return 1
+  e2e_direct_move right
+  e2e_wait_master "$(e2e_app 3)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 2) $(e2e_app 1)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 3)" "left direct: возврат мастера"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 2) $(e2e_app 1)" \
+    "left direct: возврат стопки"
+  e2e_check_no_mark "$(e2e_app 3)" "$mk_p" "left direct: _p снят"
+
+  # Вершина стопки: прежний мастер встаёт наверх с _p и _s.
+  e2e_focus_app "$(e2e_app 2)" || return 1
+  lines=$(wc -l <"$log")
+  e2e_direct_move left
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 3) $(e2e_app 1)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 2)" "left direct верх: мастер"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 3) $(e2e_app 1)" \
+    "left direct верх: порядок стопки"
+  e2e_check_mark "$(e2e_app 2)" "$mk_m" "left direct верх: _m"
+  e2e_check_mark "$(e2e_app 3)" "$mk_p" "left direct верх: _p"
+  e2e_check_mark "$(e2e_app 3)" "$mk_s" "left direct верх: _s на новом верхе"
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move left → прямой зум' <<<"$after" \
+    && echo true)" "left direct верх: прямой зум"
+  e2e_check_true "$(grep -q 'cmd: .*\] move left' <<<"$after" || echo true)" \
+    "left direct верх: нативного move нет"
+
+  # Возврат move right по _p.
+  e2e_focus_app "$(e2e_app 2)" || return 1
+  e2e_direct_move right
+  e2e_wait_master "$(e2e_app 3)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 2) $(e2e_app 1)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 3)" \
+    "left direct верх: возврат мастера"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 2) $(e2e_app 1)" \
+    "left direct верх: возврат стопки"
 }
 
 # Канон n=2 — два прямых соседа без обёртки стопки. Оба направления
@@ -517,6 +667,56 @@ t_edge_moves() {
   e2e_check_eq "$(e2e_master_app)" "$(e2e_app 2)" "n=4 move down: новый мастер"
   e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 4) $(e2e_app 3) $(e2e_app 1)" \
     "n=4 move down: прежний мастер внизу, порядок сохранён"
+}
+
+# Сырой window::move не должен поднимать стол, если канон уже цел:
+# перестановка внутри splitv-стопки остаётся нативной (ни одной
+# команды демона). Крайний move up мастера — обязательная структурная
+# ветка: ровно одна пачка, pre-swap токен сразу на новом мастере, без
+# второго раунда reconcile на его перевешивание.
+t_move_jitter() {
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_spawn_until 3 3 || return 1
+  e2e_spawn_until 4 4 || return 1
+  e2e_wait_master "$(e2e_app 4)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 3) $(e2e_app 2) $(e2e_app 1)" || return 1
+
+  local log=$E2E_DAEMON_LOG lines cmds wsid mk_ps
+  wsid=$(e2e_ws_id) || return 1
+  mk_ps="_ps${wsid}_"
+
+  # Нижнее окно стопки: нативный move up внутри splitv, _s не двигается.
+  # Демону нечего чинить — команд быть не должно.
+  e2e_focus_app "$(e2e_app 1)" || return 1
+  lines=$(wc -l <"$log")
+  e2e_move up
+  e2e_settle 0.3
+  cmds=$(tail -n +$((lines + 1)) "$log" |
+    grep -E '^cmd:' | grep -vE '^cmd: \[con_mark=_ps' | wc -l)
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 3) $(e2e_app 1) $(e2e_app 2)" \
+    "move jitter: порядок стопки изменился нативно"
+  e2e_check_eq "$cmds" 0 "move jitter: внутри стопки без команд демона"
+
+  # Мастер: move up обязан стать флипом. Токен ставится в ту же пачку на
+  # нового мастера; отдельного reconcile-раунда с перевешиванием нет.
+  e2e_focus_app "$(e2e_app 4)" || return 1
+  lines=$(wc -l <"$log")
+  e2e_move up
+  e2e_wait_master "$(e2e_app 3)" || return 1
+  e2e_settle 0.2
+  cmds=$(tail -n +$((lines + 1)) "$log" |
+    grep -E '^cmd:' | grep -vE '^cmd: \[con_mark=_ps' | wc -l)
+  e2e_check_eq "$(e2e_stack_apps)" \
+    "$(e2e_app 4) $(e2e_app 1) $(e2e_app 2)" \
+    "move jitter: мастер ушёл наверх стопки"
+  e2e_check_eq "$cmds" 1 "move jitter: флип мастера — одна пачка"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 3)" |
+    grep -qE "(^| )${mk_ps}" && echo true)" \
+    "move jitter: токен сразу на новом мастере"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 4)" |
+    grep -qE "(^| )${mk_ps}" || echo true)" \
+    "move jitter: у прежнего мастера токена нет"
 }
 
 # Прямые движения окна стопки: внутренний up/down — swap соседей,
@@ -1176,6 +1376,72 @@ t_drag_output_spawn() {
     "spawn after drag: у app2 нет _s правого"
 }
 
+# Единственное окно уехало нативный move right на второй выход, исходный
+# стол опустел. Pre-swap токен остался на уехавшем окне; спавн нового на
+# пустом столе не должен свапнуть его обратно через выходы. Каждый стол
+# получает свой мастер и свой токен.
+t_move_empty_spawn() {
+  local out ws2 ws1id ws2id mk1 mk2 ps1 ps2
+  out=$(e2e_create_output) || return 1
+  ws2=$(swaymsg -t get_workspaces -r 2>/dev/null |
+    jq -r --arg o "$out" '[.[] | select(.output == $o)][0].name // empty' 2>/dev/null)
+  if [ -z "$ws2" ]; then
+    e2e_fail "не удалось определить workspace на выходе '$out'"
+    return 1
+  fi
+
+  e2e_switch_ws 1 || return 1
+  e2e_spawn_until 1 1 || return 1
+  ws1id=$(e2e_ws_id 1) || return 1
+  ws2id=$(e2e_ws_id "$ws2") || return 1
+  mk1="_m$ws1id"
+  mk2="_m$ws2id"
+  ps1="_ps${ws1id}_"
+  ps2="_ps${ws2id}_"
+
+  e2e_focus_app "$(e2e_app 1)" || return 1
+  e2e_move right
+  e2e_wait_app_ws "$(e2e_app 1)" "$ws2" || return 1
+  e2e_wait_master "$(e2e_app 1)" "$ws2" || return 1
+  e2e_wait_leaf_ws 1 0 || return 1
+  e2e_wait_leaf_ws "$ws2" 1 || return 1
+
+  # Пустой стол 1: токен мог уехать вместе с окном. Спавн не должен
+  # вернуть app1 назад.
+  e2e_switch_ws 1 || return 1
+  e2e_spawn_until 2 1 || return 1
+  e2e_wait_master "$(e2e_app 2)" 1 || return 1
+
+  e2e_check_eq "$(e2e_app_ws_name "$(e2e_app 1)")" "$ws2" \
+    "пустой источник: app1 остался на втором выходе"
+  e2e_check_eq "$(e2e_app_ws_name "$(e2e_app 2)")" 1 \
+    "пустой источник: app2 на исходном столе"
+  e2e_check_eq "$(e2e_leaf_count 1)" 1 "пустой источник: окон на столе 1"
+  e2e_check_eq "$(e2e_leaf_count "$ws2")" 1 \
+    "пустой источник: окон на втором выходе"
+  e2e_check_eq "$(e2e_master_app 1)" "$(e2e_app 2)" \
+    "пустой источник: app2 — мастер стола 1"
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 1)" \
+    "пустой источник: app1 — мастер второго выхода"
+  e2e_check_mark "$(e2e_app 2)" "$mk1" \
+    "пустой источник: _m1 на новичке"
+  e2e_check_mark "$(e2e_app 1)" "$mk2" \
+    "пустой источник: _m2 на app1"
+  e2e_check_no_mark "$(e2e_app 2)" "$mk2" \
+    "пустой источник: у новичка нет чужого _m2"
+  e2e_check_no_mark "$(e2e_app 1)" "$mk1" \
+    "пустой источник: у app1 нет чужого _m1"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 2)" |
+    grep -qE "(^| )${ps1}" && echo true)" \
+    "пустой источник: токен стола 1 на новичке"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 1)" |
+    grep -qE "(^| )${ps1}" || echo true)" \
+    "пустой источник: у app1 нет токена стола 1"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 1)" |
+    grep -qE "(^| )${ps2}" && echo true)" \
+    "пустой источник: токен второго выхода на app1"
+}
+
 # Перехват обычных move up/down: демон подменяет runtime-бинды,
 # мастер и край стопки меняются прямым swap (без нативного move и
 # промежуточного кадра), reload перехватывает заново, а конфиг юзера
@@ -1383,6 +1649,108 @@ t_master_output_right() {
     "move left: правый стол вернул стопку"
 }
 
+# Runtime-бинт move left: окно стопки зумится прямо на своём выходе,
+# а мастер уходит нативным move left на левый выход. Это тот случай,
+# из-за которого прежний прямой left не давал унести мастер на левый
+# монитор.
+t_bind_left_output() {
+  local out ws2 log lines after
+  out=$(e2e_create_output) || return 1
+  ws2=$(swaymsg -t get_workspaces -r 2>/dev/null |
+    jq -r --arg o "$out" \
+      '[.[] | select(.output == $o)][0].name // empty' 2>/dev/null)
+  if [ -z "$ws2" ]; then
+    e2e_fail "не удалось определить workspace на выходе '$out'"
+    return 1
+  fi
+
+  # Правый выход: мастер app11, стопка app10.
+  e2e_spawn_on 10 "$ws2" || return 1
+  e2e_spawn_on 11 "$ws2" || return 1
+  e2e_wait_master "$(e2e_app 11)" "$ws2" || return 1
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" "$(e2e_app 10)" \
+    "left bind: исходная стопка правого выхода"
+
+  # Левый выход: мастер app2, стопка app1.
+  e2e_switch_ws 1 || return 1
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_check_eq "$(e2e_stack_apps 1)" "$(e2e_app 1)" \
+    "left bind: исходная стопка левого выхода"
+
+  log=$E2E_DAEMON_LOG
+  e2e_check_eq "$(grep -c 'bind: перехвачено 1' "$log")" 1 \
+    "left bind: перехвачен один бинд"
+
+  # Мастер правого выхода: move left обязан уехать на левый выход
+  # нативным fallback'ом, а не остаться на месте прямым путём.
+  e2e_focus_app "$(e2e_app 11)" || return 1
+  lines=$(wc -l <"$log")
+  wtype -M logo -M shift -k Left -m shift -m logo
+  e2e_wait_app_ws "$(e2e_app 11)" 1 || return 1
+  e2e_wait_master "$(e2e_app 11)" 1 || return 1
+  e2e_wait_stack_apps "$(e2e_app 2) $(e2e_app 1)" 1 || return 1
+  e2e_check_eq "$(e2e_master_app 1)" "$(e2e_app 11)" \
+    "left bind: мастер уехал на левый выход"
+  e2e_check_eq "$(e2e_stack_apps 1)" "$(e2e_app 2) $(e2e_app 1)" \
+    "left bind: прежний мастер наверху стопки"
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 10)" \
+    "left bind: правый выход отпустил мастера"
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" "" \
+    "left bind: правый выход без стопки"
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move left → fallback' <<<"$after" \
+    && echo true)" "left bind: мастер идёт нативным fallback'ом"
+  e2e_check_true "$(grep -q 'ctl: move left → прямой зум' <<<"$after" \
+    || echo true)" "left bind: мастер не ушёл в прямой зум"
+
+  # На правом выходе снова два окна: stack move left должен зумить
+  # на месте, не перепрыгивая на левый выход.
+  e2e_switch_ws "$ws2" || return 1
+  e2e_spawn 12 || return 1
+  e2e_wait_master "$(e2e_app 12)" "$ws2" || return 1
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" "$(e2e_app 10)" \
+    "left bind: стопка перед зумом"
+  e2e_focus_app "$(e2e_app 10)" || return 1
+  lines=$(wc -l <"$log")
+  wtype -M logo -M shift -k Left -m shift -m logo
+  e2e_wait_master "$(e2e_app 10)" "$ws2" || return 1
+  e2e_wait_stack_apps "$(e2e_app 12)" "$ws2" || return 1
+  e2e_check_eq "$(e2e_app_ws_name "$(e2e_app 10)")" "$ws2" \
+    "left bind: окно стопки осталось на своём выходе"
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 10)" \
+    "left bind: окно стопки стало мастером"
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" "$(e2e_app 12)" \
+    "left bind: прежний мастер в стопке"
+  e2e_check_eq "$(e2e_leaf_count "$ws2")" 2 \
+    "left bind: на правом выходе два окна"
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move left → прямой зум' <<<"$after" \
+    && echo true)" "left bind: стеклянный зум прямым путём"
+  e2e_check_true "$(grep -q 'cmd: .*\] move left' <<<"$after" || echo true)" \
+    "left bind: нативного move на стекле нет"
+
+  # Мастер после зума: move left снова fallback на левый выход.
+  e2e_focus_app "$(e2e_app 10)" || return 1
+  lines=$(wc -l <"$log")
+  wtype -M logo -M shift -k Left -m shift -m logo
+  e2e_wait_app_ws "$(e2e_app 10)" 1 || return 1
+  e2e_wait_master "$(e2e_app 10)" 1 || return 1
+  e2e_check_eq "$(e2e_master_app 1)" "$(e2e_app 10)" \
+    "left bind: мастер после зума уехал на левый выход"
+  e2e_check_eq "$(e2e_stack_apps 1)" \
+    "$(e2e_app 11) $(e2e_app 2) $(e2e_app 1)" \
+    "left bind: прежний мастер наверху стопки"
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 12)" \
+    "left bind: правый выход отпустил мастера после зума"
+  e2e_check_eq "$(e2e_leaf_count "$ws2")" 1 \
+    "left bind: на правом выходе одно окно"
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move left → fallback' <<<"$after" \
+    && echo true)" "left bind: повторный мастер-left — fallback"
+}
+
 # Мастер без правого выхода: move right меняется с первым окном стопки
 # (верхом) тем же прямым swap'ом, что и move up. Память зума `_p`
 # остаётся приоритетной: повторный move right возвращает прежний
@@ -1450,6 +1818,54 @@ t_master_right_swap() {
     && echo true)" "swap right n=2: прямой swap"
 }
 
+# Устаревшая `_p` на самом мастере: возврат зума по ней невозможен.
+# Раньше ветка `else if` не давала флипу выполниться, и жест уходил
+# нативному Sway. Теперь мастер обязан свапнуться с верхом стопки тем
+# же прямым флипом, а `_p` — переехать на прежнего мастера.
+t_master_right_stale_p() {
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_spawn_until 3 3 || return 1
+  e2e_wait_master "$(e2e_app 3)" || return 1
+
+  local log=$E2E_DAEMON_LOG lines after wsid mid
+  wsid=$(e2e_ws_id) || return 1
+  mid=$(e2e_app_json_any "$(e2e_app 3)" | jq -r '.id // empty')
+  if [ -z "$wsid" ] || [ -z "$mid" ]; then
+    e2e_fail "stale _p: не удалось получить ws/con id"
+    return 1
+  fi
+
+  e2e_focus_app "$(e2e_app 3)" || return 1
+  swaymsg "[con_id=$mid] mark --add _p$wsid" >/dev/null 2>&1 || true
+  e2e_settle 0.2
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 3)" \
+    | grep -qE "(^| )_p$wsid( |\$)" && echo true)" \
+    "stale _p: метка на мастере"
+
+  lines=$(wc -l <"$log")
+  wtype -M logo -M shift -k Right -m shift -m logo
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 2)" \
+    "stale _p: новый мастер — верх стопки"
+  e2e_check_eq "$(e2e_stack_apps)" "$(e2e_app 3) $(e2e_app 1)" \
+    "stale _p: прежний мастер наверху стопки"
+  e2e_check_eq "$(e2e_stack_layout)" splitv "stale _p: layout splitv"
+  e2e_check_eq "$(e2e_leaf_count)" 3 "stale _p: окон на столе"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 3)" \
+    | grep -qE "(^| )_p$wsid( |\$)" && echo true)" \
+    "stale _p: память переехала на прежнего мастера"
+  e2e_check_true "$(e2e_app_marks "$(e2e_app 2)" \
+    | grep -qE "(^| )_p$wsid( |\$)" || echo true)" \
+    "stale _p: у нового мастера памяти нет"
+
+  after=$(tail -n +$((lines + 1)) "$log")
+  e2e_check_true "$(grep -q 'ctl: move right → прямой флип' <<<"$after" \
+    && echo true)" "stale _p: демон выбрал прямой флип"
+  e2e_check_true "$(grep -qE 'cmd: .*] move right' <<<"$after" \
+    || echo true)" "stale _p: нативного move right нет"
+}
+
 # ── Прогон ──
 
 E2E_RUN=0
@@ -1479,6 +1895,7 @@ run_case spawn_geometry t_spawn_geometry
 run_case master_close t_master_close
 run_case close_fast t_close_fast
 run_case master_scratchpad t_master_scratchpad
+run_case scratchpad_toggle t_scratchpad_toggle
 E2E_SWAY_EXTRA='for_window [app_id="^sms-fullscreen-photo$"] fullscreen enable'
 run_case fullscreen t_fullscreen
 E2E_SWAY_EXTRA=
@@ -1494,12 +1911,14 @@ else
 fi
 run_case zoom t_zoom
 run_case n2_swap t_n2_swap
+run_case left_direct t_left_direct
 run_case scratch_spawn t_scratch_spawn
 E2E_SWAY_EXTRA='for_window [app_id="^sms-spawn_away-3$"] focus
 for_window [app_id="^sms-spawn_away-3$"] move container to workspace 2'
 run_case spawn_away t_spawn_away
 E2E_SWAY_EXTRA=
 run_case edge_moves t_edge_moves
+run_case move_jitter t_move_jitter
 run_case stack_moves t_stack_moves
 run_case proportion_stability t_proportion_stability
 run_case n2_edges t_n2_edges
@@ -1528,11 +1947,13 @@ if command -v wtype >/dev/null 2>&1; then
   E2E_SWAY_EXTRA='set $mod Mod4
 bindsym $mod+Shift+Right move right'
   run_case master_right_swap t_master_right_swap
+  run_case master_right_stale_p t_master_right_stale_p
   E2E_SWAY_EXTRA=
 else
   e2e_info "E2E: master_right_swap пропущен (нет wtype)"
 fi
 if [ "$E2E_SKIP_MULTI" != 1 ]; then
+  run_case move_empty_spawn t_move_empty_spawn
   if command -v wtype >/dev/null 2>&1; then
     E2E_SWAY_EXTRA='set $mod Mod4
 bindsym $mod+Shift+Right move right'
@@ -1541,8 +1962,17 @@ bindsym $mod+Shift+Right move right'
   else
     e2e_info "E2E: master_output_right пропущен (нет wtype)"
   fi
+  if command -v wtype >/dev/null 2>&1; then
+    E2E_SWAY_EXTRA='set $mod Mod4
+bindsym $mod+Shift+Left move left'
+    run_case bind_left_output t_bind_left_output
+    E2E_SWAY_EXTRA=
+  else
+    e2e_info "E2E: bind_left_output пропущен (нет wtype)"
+  fi
 else
   e2e_info "E2E: master_output_right пропущен (E2E_SKIP_MULTI=1)"
+  e2e_info "E2E: bind_left_output пропущен (E2E_SKIP_MULTI=1)"
 fi
 if [ "$E2E_SKIP_MULTI" = 1 ]; then
   e2e_info "E2E: multi_output пропущен (E2E_SKIP_MULTI=1)"

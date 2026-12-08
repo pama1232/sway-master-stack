@@ -158,6 +158,10 @@ def main():
         ipc.command("move left")
         dt, new = wait_master(ipc, old)
         left.append(dt)
+        # Даём демону проглотить собственное эхо move: окно эха 50 мс,
+        # и следующий move, отправленный в ту же миллисекунду, иначе
+        # принимается за эхо и теряется. На замер не влияет.
+        time.sleep(0.015)
         if new != target:
             raise RuntimeError("zoom left: master=%r, want %r" % (new, target))
 
@@ -166,6 +170,7 @@ def main():
         ipc.command("move right")
         dt, new = wait_master(ipc, old)
         right.append(dt)
+        time.sleep(0.015)
 
     report("zoom left ", left)
     report("zoom right", right)

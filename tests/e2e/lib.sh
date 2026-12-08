@@ -168,6 +168,12 @@ EOF
     printf '%s\n' "$E2E_SWAY_EXTRA" >>"$E2E_WORK/sway.conf"
   fi
 
+  # Анимации SwayFX: отдельный слой поверх сценарного конфига, чтобы
+  # проверять первый кадр и тайминги с живой длительностью 200 мс.
+  if [ -n "${E2E_SWAY_ANIM:-}" ]; then
+    printf '%s\n' "$E2E_SWAY_ANIM" >>"$E2E_WORK/sway.conf"
+  fi
+
   export XDG_RUNTIME_DIR="$E2E_WORK/run"
   unset WAYLAND_DISPLAY SWAYSOCK I3SOCK
   export WLR_BACKENDS=headless
@@ -484,6 +490,23 @@ e2e_stack_layout() {
   [ -n "$j" ] || return 0
   jq -r '[.nodes[]? | select((((.nodes? // []) | length) > 0)) | .layout][0] // "none"' \
     <<<"$j" 2>/dev/null
+}
+
+# Плавающие окна стола в порядке дерева: после возврата из скретчпада
+# плавающим должен остаться ровно один новичок, а не два окна стопки.
+# Sway представляет плавающее окно узлом type=floating_con с app_id;
+# дочерний con у него может отсутствовать, поэтому тип надо учитывать.
+e2e_floating_apps() {
+  local ws=${1:-$E2E_CASE_WS} j
+  j=$(e2e_ws_json "$ws")
+  [ -n "$j" ] || return 0
+  jq -r '
+    [.. | objects
+     | select((.type? == "con" or .type? == "floating_con")
+              and (.app_id? != null)
+              and (((.floating? // "auto_off") | test("_on$"))))
+     | .app_id]
+    | unique | join(" ")' <<<"$j" 2>/dev/null
 }
 
 e2e_leaf_count() {

@@ -84,6 +84,11 @@ static int best_stack_anchor(json_object *ws, const Tiled *t) {
 
 static bool retile_empty_ws(int fd, json_object *ws, int64_t wid,
                             const Act *act) {
+  /* Стол опустел: pre-swap-токен мог уехать вместе с последним окном на
+     другой выход и остаться на нём глобальной меткой. Тогда первый же
+     спавн на этом столе свапнул бы новичка со старым окном через
+     выходы. Снимаем метку и держателя — правило остаётся безвредным. */
+  ps_unmark_token(fd, wid);
   snap_evict(wid);
   if (act->died_ws != wid || g_focus_ws != wid || g_focus_win != act->died_win)
     return false;
@@ -170,11 +175,35 @@ static bool retile_output_right(json_object *root, json_object *ws,
   return true;
 }
 
+/* Пачка меняет мастера, но Tiled собран из дерева ДО команд. Хвост
+   retile_finish вешает pre-swap токен на t->id[0]; без переноса слота
+   токен уехал бы на прежнего мастера, и отдельный reconcile тратил бы
+   раунд на его возврат. В этом окне спавн успел бы свапнуться не с тем
+   контейнером. Порядок стопки и геометрию не восстанавливаем: любая
+   такая пачка структурная, снимок всё равно сбрасывается. */
+static void retile_retarget_master(Tiled *t, int64_t master) {
+  if (t == nullptr || master <= 0)
+    return;
+  int i = idx_of(t, master);
+  if (i > 0) {
+    int64_t id = t->id[0];
+    t->id[0] = t->id[i];
+    t->id[i] = id;
+    int64_t rw = t->rw[0];
+    t->rw[0] = t->rw[i];
+    t->rw[i] = rw;
+    json_object *p = t->parent[0];
+    t->parent[0] = t->parent[i];
+    t->parent[i] = p;
+  }
+  t->master_id = master;
+}
+
 /* Боковой драг мастера внутрь стопки создал вложенный контейнер sc
    внутри outer_sc (прямого ребёнка ws): выводим верх outer_sc в мастер,
    мастера вводим в outer_sc и распускаем опустевшую 2-оконную обёртку
    за одну пачку. */
-static bool retile_demote_nested(json_object *ws, const Tiled *t, int pi,
+static bool retile_demote_nested(json_object *ws, Tiled *t, int pi,
                                  json_object *sc, const char *mk_m,
                                  const char *mk_s, const char *mk_p,
                                  CmdBatch *b) {
@@ -242,12 +271,13 @@ static bool retile_demote_nested(json_object *ws, const Tiled *t, int pi,
         break;
       }
   }
+  retile_retarget_master(t, who);
   return true;
 }
 
 /* МАСТЕР УШЁЛ В СТОПКУ (сырой move right / drag в стопку):
    возврат к партнёру _p или ротация с первым соседом контейнера. */
-static bool retile_demote_master(json_object *ws, const Tiled *t, int pi,
+static bool retile_demote_master(json_object *ws, Tiled *t, int pi,
                                  int64_t moved, const char *mk_m,
                                  const char *mk_s, const char *mk_p,
                                  CmdBatch *b) {
@@ -277,11 +307,18 @@ static bool retile_demote_master(json_object *ws, const Tiled *t, int pi,
   int64_t who = rot ? t->id[first_other] : t->partner_id;
   bool top_mark = rot || (ki == first_other);
 
-  if (g_debug)
-    fprintf(stderr, "демо/возврат: pi=%d ki=%d who=%" PRId64 "%s\n", pi, ki,
-            who, rot ? " ротация" : " возврат");
+  /* Sway после сырого move right вставляет мастер ровно перед
+     держателем _p — это его точный слот зума. Если окна соседние,
+     swap лишь переставит их перед тем же move left, и итоговое дерево
+     не изменится: без swap меньше движений и промежуточных кадров. */
+  bool slot_ready = !rot && ki == pi + 1 && t->parent[pi] == t->parent[ki];
 
-  if (!rot || pi > first_other)
+  if (g_debug)
+    fprintf(stderr, "демо/возврат: pi=%d ki=%d who=%" PRId64 "%s%s\n", pi, ki,
+            who, rot ? " ротация" : " возврат",
+            slot_ready ? " (слот готов)" : "");
+
+  if (!slot_ready && (!rot || pi > first_other))
     BATCH_STRUCTF(b, "[con_id=%" PRId64 "] swap container with con_id %" PRId64,
                   t->id[pi], who);
   if (!layout_is(sc, "splitv"))
@@ -298,12 +335,13 @@ static bool retile_demote_master(json_object *ws, const Tiled *t, int pi,
     BATCH_APPENDF(b, "[con_id=%" PRId64 "] mark --add %s", t->id[pi], mk_s);
   BATCH_APPENDF(b, "[con_id=%" PRId64 "] resize set width %d ppt", who,
                 MASTER_PCT);
+  retile_retarget_master(t, who);
   return true;
 }
 
 /* ТОЧНЫЙ ЗУМ (сырой move left из глубины стопки): свап с _m + возврат
    бывшего мастера на точный слот зумированного по снимку. */
-static bool retile_exact_zoom(int64_t wid, json_object *ws, const Tiled *t,
+static bool retile_exact_zoom(int64_t wid, json_object *ws, Tiled *t,
                               int pi, int64_t moved, const char *mk_m,
                               const char *mk_s, const char *mk_p, CmdBatch *b) {
   if (pi <= 0 || moved == t->master_id || t->parent[pi] != ws ||
@@ -344,18 +382,23 @@ static bool retile_exact_zoom(int64_t wid, json_object *ws, const Tiled *t,
               t->master_id, use_s ? mk_s : mk_a);
   if (!use_s)
     BATCH_APPENDF(b, "unmark %s", mk_a);
+  retile_retarget_master(t, moved);
   return true;
 }
 
 /* Диспетчер спец-веток для window::move. */
 static bool retile_special(json_object *root, json_object *ws, int64_t wid,
-                           const Tiled *t, const Act *act, int pi,
+                           Tiled *t, const Act *act, int pi,
                            const char *mk_m, const char *mk_s, const char *mk_p,
                            CmdBatch *b) {
   if (pi < 0)
     return false;
-  if (retile_edge_break(ws, t, pi, act->moved, mk_s, b))
+  if (retile_edge_break(ws, t, pi, act->moved, mk_s, b)) {
+    /* Яд заканчивается move left вырвавшегося окна — мастером стал
+       act->moved, а Tiled ещё помнит прежний слот 0. */
+    retile_retarget_master(t, act->moved);
     return true;
+  }
   if (retile_output_right(root, ws, wid, t, pi, act->moved, b))
     return true;
   if (retile_demote_master(ws, t, pi, act->moved, mk_m, mk_s, mk_p, b))
@@ -417,11 +460,12 @@ typedef struct {
   return out->new_master != out->old_master;
 }
 
-/* План move right для канонического мастера без памяти зума: нативный
-   Sway свапает мастера с вершиной стопки на том же столе, даже если
-   справа есть выход. Правый выход остаётся только для n=1 (fallback).
-   При `_p` план не применяется: `control_right` раньше делает прямой
-   возврат зума с держателем памяти. Не-мастер/неканон — fallback. */
+/* План move right для канонического мастера: нативный Sway свапает
+   мастера с вершиной стопки на том же столе, даже если справа есть
+   выход. Правый выход остаётся только для n=1 (fallback).
+   Пригодную `_p` разбирает control_right: сначала возврат зума, а этот
+   план — флип, если памяти нет или она устарела (метка на самом
+   мастере, партнёр вне стопки). Не-мастер/неканон — fallback. */
 typedef enum {
   RETILE_RIGHT_NONE = 0,
   RETILE_RIGHT_FLIP,
@@ -431,7 +475,7 @@ typedef enum {
     json_object *root, json_object *ws, const Tiled *t, int64_t focused) {
   (void)root; /* выход вправо больше не приоритетнее стопки */
   if (ws == nullptr || t == nullptr || focused <= 0 ||
-      focused != t->master_id || t->partner_id > 0)
+      focused != t->master_id)
     return RETILE_RIGHT_NONE;
   if (!retile_canonical(ws, t))
     return RETILE_RIGHT_NONE;
@@ -504,7 +548,7 @@ static void retile_direct_flip_apply(Tiled *t, const DirectFlip *p,
    стопку в плоскость ws или оставил в однослойной обёртке).
    Минимальная коррекция: один move left нового мастера + swap'ы
    порядка внутри уже собранной Sway обёртки. */
-static bool retile_ws_flip(int64_t wid, json_object *ws, const Tiled *t,
+static bool retile_ws_flip(int64_t wid, json_object *ws, Tiled *t,
                            const Act *act, const char *mk_m, const char *mk_s,
                            const char *mk_p, CmdBatch *b) {
   if (act->moved <= 0 || act->moved != t->master_id || t->n < 2 ||
@@ -598,6 +642,9 @@ static bool retile_ws_flip(int64_t wid, json_object *ws, const Tiled *t,
     BATCH_STRUCTF(b, "[con_id=%" PRId64 "] split none", want[0]);
   BATCH_APPENDF(b, "[con_id=%" PRId64 "] resize set width %d ppt", who,
                 MASTER_PCT);
+  retile_retarget_master(t, who);
+  t->stack_id = anch;
+  t->partner_id = act->moved;
   return true;
 }
 
@@ -716,12 +763,83 @@ static void retile_build_stack(json_object *ws, const Tiled *t, int64_t m,
                         struct_before, dfs_order, mk_s, mk_p, b);
 }
 
+/* Пачка построена по снимку дерева, но Sway мог применить пользовательский
+   space/drag между GET_TREE и отправкой: окно с меткой _s/_m уже плавает,
+   и move/swap к этой метке утащит в float ещё одно тайловое окно. Перед
+   отправкой сверяемся со свежим деревом; при расхождении пачку не шлём. */
+static bool g_retile_retry = false;
+
+/* Метки — единственный адрес в пачке, который Sway ищет сам: если
+   держатель успел уплыть в floating, move/swap к метке утащит за ним
+   ещё одно тайловое окно. Пачки без адресации по меткам сверять не
+   нужно — они не создают этой гонки. */
+[[nodiscard]] static bool batch_targets_mark(const CmdBatch *b) {
+  return strstr(b->buf, "to mark ") != nullptr ||
+         strstr(b->buf, "with mark ") != nullptr;
+}
+
+[[nodiscard]] static json_object *find_ws_by_id(json_object *n, int64_t wid);
+
+[[nodiscard]] static bool tiled_same(const Tiled *a, const Tiled *b) {
+  if (a->n != b->n || a->has_fs != b->has_fs ||
+      a->master_id != b->master_id || a->stack_id != b->stack_id ||
+      a->partner_id != b->partner_id)
+    return false;
+  for (int i = 0; i < a->n; i++) {
+    if (a->id[i] != b->id[i])
+      return false;
+    int64_t pa = (a->parent[i] != nullptr) ? jint(a->parent[i], "id") : 0;
+    int64_t pb = (b->parent[i] != nullptr) ? jint(b->parent[i], "id") : 0;
+    if (pa != pb)
+      return false;
+  }
+  return true;
+}
+
+[[nodiscard]] static bool retile_state_changed(int fd, const Tiled *before,
+                                               int64_t wid) {
+  json_object *tree = get_tree(fd);
+  if (tree == nullptr)
+    return true;
+  json_object *ws = find_ws_by_id(tree, wid);
+  bool changed = true;
+  if (ws != nullptr) {
+    char mk_m[24], mk_s[24], mk_p[24];
+    snprintf(mk_m, sizeof mk_m, "_m%" PRId64, wid);
+    snprintf(mk_s, sizeof mk_s, "_s%" PRId64, wid);
+    snprintf(mk_p, sizeof mk_p, "_p%" PRId64, wid);
+    Tiled now;
+    memset(&now, 0, sizeof now);
+    now.master_id = -1;
+    now.stack_id = -1;
+    now.partner_id = -1;
+    collect(ws, ws, mk_m, mk_s, mk_p, &now);
+    changed = !tiled_same(before, &now);
+  }
+  json_object_put(tree);
+  return changed;
+}
+
 static bool retile_finish(int fd, int64_t wid, json_object *ws, const Tiled *t,
-                          const Act *act, uint64_t struct_before,
-                          CmdBatch *b) {
+                          const Tiled *before, const Act *act,
+                          uint64_t struct_before, CmdBatch *b) {
   if (act->died_ws == wid && act->died_win > 0 && t->master_id <= 0 &&
       g_focus_ws == wid && g_focus_win == act->died_win)
     BATCH_APPENDF(b, "[con_id=%" PRId64 "] focus", t->id[0]);
+
+  /* Токен pre-swap едет за мастером: после успешной пачки t.id[0] —
+     канонический мастер. Пустую пачку при уже стоящем на мастере
+     токене не шлём: иначе каждая сверка рождает лишний mark и событие,
+     а за ним ещё раунд reconcile. Если токен отстал (holder не мастер),
+     метка всё равно уйдёт и починит его. */
+  bool token_added = false;
+  PsRule *pr = ps_find(wid);
+  bool token_ok = pr != nullptr && pr->holder == t->id[0];
+  if (t->n > 0 && t->id[0] > 0 && (b->off > 0 || !token_ok)) {
+    char guard[GUARD_MAX];
+    if (ws_guard(guard, sizeof guard, jstr(ws, "name")))
+      token_added = ps_append_master_token(b, wid, t->id[0], guard);
+  }
 
   if (!b->ok) {
     if (b->off == 0) {
@@ -737,7 +855,15 @@ static bool retile_finish(int fd, int64_t wid, json_object *ws, const Tiled *t,
      * true обязателен: он заставляет reconcile повторить обход и
      * довести стол до канона следующими раундами.
      */
-    bool sent_ok = batch_send(fd, b);
+    if (batch_targets_mark(b) && retile_state_changed(fd, before, wid)) {
+      batch_abort(b);
+      snap_evict(wid);
+      g_retile_retry = true;
+      return true;
+    }
+    bool sent_ok;
+    ps_unmark_token(fd, wid);
+    sent_ok = batch_send(fd, b);
     echo_rollback(b->echo_lo);
     g_echo_batch_lo = g_echo_seq;
     fprintf(stderr,
@@ -751,7 +877,25 @@ static bool retile_finish(int fd, int64_t wid, json_object *ws, const Tiled *t,
     snap_store_tiles(wid, ws, t);
     return false;
   }
+  if (batch_targets_mark(b) && retile_state_changed(fd, before, wid)) {
+    batch_abort(b);
+    snap_evict(wid);
+    g_retile_retry = true;
+    if (g_debug)
+      fprintf(stderr,
+              "retile: ws=%" PRId64 " дерево изменилось — пачка отменена, "
+              "повтор\n",
+              wid);
+    return true;
+  }
+  ps_unmark_token(fd, wid);
   bool sent_ok = batch_send(fd, b);
+  if (token_added) {
+    if (sent_ok)
+      ps_set_holder(wid, t->id[0]);
+    else
+      ps_forget_holder(wid);
+  }
   if (!sent_ok || g_struct_sent > struct_before)
     snap_evict(wid);
   else
@@ -781,7 +925,16 @@ static void retile_unmark_foreign(json_object *n, int64_t wid, CmdBatch *b) {
     json_object *m = json_object_array_get_idx(marks, i);
     const char *s = m != nullptr ? json_object_get_string(m) : nullptr;
     int64_t mws = 0;
-    if (parse_daemon_mark(s, nullptr, &mws) && mws != wid)
+    bool ps_temp = false;
+    bool foreign_struct = parse_daemon_mark(s, nullptr, &mws) && mws != wid;
+    /* Pre-swap-токен тоже привязан к столу: окно, приехавшее с другого
+       выхода, не должно тянуть за собой правило чужого стола. Владельца
+       ищем по строке метки: после пересоздания стола Sway выдаёт новый
+       id, а токен переиспользуется вместе с правилом на имя. Временную
+       метку `_psn` не трогаем — она живёт внутри одной команды правила. */
+    bool foreign_token = parse_ps_mark(s, nullptr, nullptr, &ps_temp) &&
+                         !ps_temp && !ps_owns_token(wid, s);
+    if (foreign_struct || foreign_token)
       BATCH_APPENDF(b, "[con_id=%" PRId64 "] unmark %s", cid, s);
   }
 }
@@ -841,6 +994,7 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
   t.ws_w = (wr != nullptr) ? jint(wr, "width") : 0;
   t.ws_h = (wr != nullptr) ? jint(wr, "height") : 0;
   collect(ws, ws, mk_m, mk_s, mk_p, &t);
+  Tiled before = t; /* снимок до построения пачки: для сверки перед send */
   if (t.has_fs) {
     /* swap container with con_id переносит fullscreen_mode на второй
        контейнер. Пока окно в fullscreen, стол не трогаем: раскладка
@@ -887,7 +1041,7 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
 
   if (!dfs_order &&
       retile_special(root, ws, wid, &t, act, pi, mk_m, mk_s, mk_p, &b))
-    return retile_finish(fd, wid, ws, &t, act, struct_before, &b);
+    return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
 
   /* КАНДИДАТ: зум или новое окно при живой _m в слоте 0. При drag
      порядок задаёт сам бросок: двигать окно в мастер нельзя. */
@@ -929,7 +1083,7 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
   if (!dfs_order && t.n > 1 && act->moved > 0 &&
       act->moved == t.master_id && !layout_is(ws, "splith") &&
       retile_ws_flip(wid, ws, &t, act, mk_m, mk_s, mk_p, &b))
-    return retile_finish(fd, wid, ws, &t, act, struct_before, &b);
+    return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
   if (t.parent[0] != ws && t.n > 1) {
     json_object *pw = t.parent[0];
     json_object *pch = jarr(pw, "nodes");
@@ -946,7 +1100,7 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
     escaped = true;
   } else if (t.parent[0] == ws && !layout_is(ws, "splith") && t.n > 1) {
     retile_ws_restruct(ws, &t, &b);
-    return retile_finish(fd, wid, ws, &t, act, struct_before, &b);
+    return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
   }
 
   int64_t m = t.id[0];
@@ -973,7 +1127,7 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
        её здесь, окно унесёт обе метки при следующем перемещении. */
     if (t.stack_id == t.id[0])
       BATCH_APPENDF(&b, "[con_id=%" PRId64 "] unmark %s", t.id[0], mk_s);
-    return retile_finish(fd, wid, ws, &t, act, struct_before, &b);
+    return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
   }
 
   if (t.n == 2) {
@@ -987,12 +1141,12 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
     if (escaped || g_struct_sent > struct_before || !proportions_ok(&t, t.rw[1]))
       BATCH_APPENDF(&b, "[con_id=%" PRId64 "] resize set width %d ppt", m,
                     MASTER_PCT);
-    return retile_finish(fd, wid, ws, &t, act, struct_before, &b);
+    return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
   }
 
   retile_build_stack(ws, &t, m, displaced, zoomed, escaped, struct_before,
                      dfs_order, mk_s, mk_p, &b);
-  return retile_finish(fd, wid, ws, &t, act, struct_before, &b);
+  return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
 }
 
 /* есть ли в поддереве n узел с id == cid */
@@ -1091,6 +1245,67 @@ static void reconcile(int fd) { reconcile_act(fd, &ACT_NONE, 0); }
   return layout_is(sc, "splith");
 }
 
+/* Watchdog читает дерево раньше, чем демон получает window::new/close:
+   Sway уже вставил или убрал узел, а событие ещё в очереди. Если число
+   окон разошлось со снимком, это спавн или смерть в полёте — не лечим
+   дрейф несколько тиков, чтобы событие успело отработать своим путём.
+   После WATCHDOG_DEFER_TICKS лечим как обычно: потерянное событие не
+   должно держать дрейф вечно. */
+constexpr int WATCHDOG_DEFER_TICKS = 3;
+constexpr int WATCHDOG_DEFER_SLOTS = 16;
+
+typedef struct {
+  int64_t ws;
+  int n;
+  int ticks;
+} WdDefer;
+
+static WdDefer g_wd_defer[WATCHDOG_DEFER_SLOTS];
+
+static void wd_defer_forget(int64_t wid) {
+  for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++)
+    if (g_wd_defer[i].ws == wid)
+      g_wd_defer[i] = (WdDefer){0};
+}
+
+[[nodiscard]] static bool wd_defer_drift(int64_t wid, int n,
+                                         const Snap *sn) {
+  if (sn == nullptr) {
+    wd_defer_forget(wid);
+    return false;
+  }
+  /* Snap.n — окна стопки, Tiled.n — все окна; у снимка мастер всегда
+     первый, поэтому всего окон на единицу больше. */
+  int total = (sn->master > 0) ? sn->n + 1 : 0;
+  if (n == total) {
+    wd_defer_forget(wid);
+    return false;
+  }
+  WdDefer *d = nullptr;
+  for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++)
+    if (g_wd_defer[i].ws == wid) {
+      d = &g_wd_defer[i];
+      break;
+    }
+  if (d == nullptr)
+    for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++)
+      if (g_wd_defer[i].ws == 0) {
+        d = &g_wd_defer[i];
+        break;
+      }
+  if (d == nullptr) /* столы с дрейфом переживут один лишний тик */
+    d = &g_wd_defer[0];
+  if (d->ws != wid || d->n != n) {
+    d->ws = wid;
+    d->n = n;
+    d->ticks = 0;
+  }
+  if (d->ticks >= WATCHDOG_DEFER_TICKS)
+    return false;
+  d->ticks++;
+  return true;
+}
+
 static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
   int64_t wid = jint(ws, "id");
   if (wid <= 0)
@@ -1119,6 +1334,13 @@ static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
     drifted = true;
   if (!drifted)
     return false;
+  if (wd_defer_drift(wid, t.n, snap_peek(wid))) {
+    if (g_debug)
+      fprintf(stderr,
+              "watchdog: ws=%" PRId64 " n=%d — спавн/смерть в полёте, пауза\n",
+              wid, t.n);
+    return false;
+  }
 
   if (g_debug)
     fprintf(stderr,
@@ -1131,7 +1353,10 @@ static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
      его, а не переставляем через best_stack_anchor. */
   Act act = ACT_NONE;
   act.dfs_order = true;
+  g_retile_retry = false;
   bool sent = retile_ws(fd, root, ws, &act);
+  if (g_retile_retry)
+    return false;
   if (!sent)
     wd_raw_forget();
   return sent;

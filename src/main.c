@@ -56,8 +56,8 @@ int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "move") == 0) {
     if (argc != 3 ||
         (strcmp(argv[2], "up") != 0 && strcmp(argv[2], "down") != 0 &&
-         strcmp(argv[2], "right") != 0)) {
-      fprintf(stderr, "использование: %s move up|down|right\n", argv[0]);
+         strcmp(argv[2], "right") != 0 && strcmp(argv[2], "left") != 0)) {
+      fprintf(stderr, "использование: %s move up|down|right|left\n", argv[0]);
       return 2;
     }
     return control_client_move(argv[2]);
@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
         v > 90) {
       fprintf(stderr,
               "использование: %s [N]   # N = 10..90, доля мастера, %%\n"
-              "              %s move up|down|right   # внутренняя команда бинда\n",
+              "              %s move up|down|right|left   # внутренняя команда бинда\n",
               argv[0], argv[0]);
       return 1;
     }
@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
 
   if (!control_listen())
     fprintf(stderr,
-            "sms: control-сокет не поднят — перехват move up/down/right "
+            "sms: control-сокет не поднят — перехват move up/down/right/left "
             "выключен\n");
 
   {
@@ -117,6 +117,10 @@ int main(int argc, char **argv) {
         g_focus_ws = jint(fws, "id");
       if (leaf != nullptr)
         g_focus_win = jint(leaf, "id");
+      /* Сначала обезвредить правила прошлого запуска и поставить
+         pre-swap-правила на все столы, потом канонизировать: пачки
+         ретайла уже будут вешать токен на мастера. */
+      ps_boot(cmd_fd, tree);
       bool any = retile_all(cmd_fd, tree, tree, &ACT_NONE, 0);
       json_object_put(tree);
       if (any)
