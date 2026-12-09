@@ -697,6 +697,35 @@ static void test_watchdog_defer(void) {
   memset(g_wd_defer, 0, sizeof g_wd_defer);
 }
 
+/* Уехавшее на другой стол окно не должно ждать три тика, как close:
+   Sway не шлёт window::move при броске на пустой стол. */
+static void test_watchdog_moved_out(void) {
+  json_object *root =
+      json("{\"type\":\"root\",\"nodes\":["
+           "{\"id\":4,\"type\":\"workspace\",\"nodes\":["
+           "{\"id\":7,\"type\":\"con\"}]},"
+           "{\"id\":6,\"type\":\"workspace\",\"nodes\":["
+           "{\"id\":8,\"type\":\"con\"}]}]}");
+  json_object *ws4 = json_object_array_get_idx(jarr(root, "nodes"), 0);
+  Snap sn;
+  memset(&sn, 0, sizeof sn);
+  sn.ws = 4;
+  sn.n = 1;
+  sn.master = 8; /* мастер уехал на стол 6 */
+  sn.stack[0] = 7;
+  CHECK(snap_window_moved_out(&sn, ws4, root));
+  sn.master = 7; /* окно стопки уехало, мастер остался */
+  sn.stack[0] = 8;
+  CHECK(snap_window_moved_out(&sn, ws4, root));
+  sn.stack[0] = 99; /* окно закрылось — его нет в дереве */
+  CHECK(!snap_window_moved_out(&sn, ws4, root));
+  sn.master = 99; /* мастер закрылся */
+  sn.stack[0] = 7;
+  CHECK(!snap_window_moved_out(&sn, ws4, root));
+  CHECK(!snap_window_moved_out(nullptr, ws4, root));
+  json_object_put(root);
+}
+
 /* ══════════════ лечение обёртки вокруг стопки ══════════════ */
 
 static void test_stack_wrapper_heal(void) {
@@ -3340,6 +3369,7 @@ int main(void) {
   test_master_out_of_slot();
   test_structure_drift();
   test_watchdog_defer();
+  test_watchdog_moved_out();
   test_stack_wrapper_heal();
   test_dead_master_ws();
   test_snapshots();

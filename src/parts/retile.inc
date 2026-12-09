@@ -1333,6 +1333,25 @@ static bool wd_defer_tick(int64_t wid, int n, WdDeferKind kind) {
   return wd_defer_tick(wid, n, WD_DEFER_LAYOUT);
 }
 
+/* Окно из снимка уже не на этом столе, но живо в дереве на другом —
+   это перенос, а не close. Sway не шлёт window::move при броске на
+   пустой стол, поэтому ждать событие бессмысленно: лечим сразу, иначе
+   источник остаётся без мастера до трёх тиков. */
+[[nodiscard]] static bool snap_window_moved_out(const Snap *sn,
+                                                json_object *ws,
+                                                json_object *root) {
+  if (sn == nullptr || sn->master <= 0)
+    return false;
+  if (!ws_has_cid(ws, sn->master) && ws_has_cid(root, sn->master))
+    return true;
+  for (int i = 0; i < sn->n; i++) {
+    int64_t id = sn->stack[i];
+    if (id > 0 && !ws_has_cid(ws, id) && ws_has_cid(root, id))
+      return true;
+  }
+  return false;
+}
+
 static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
   int64_t wid = jint(ws, "id");
   if (wid <= 0)
@@ -1376,8 +1395,11 @@ static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
   bool count_drift = sn != nullptr && t.n != total;
   bool layout_only = t.n >= 2 && t.master_id == t.id[0] &&
                      t.parent[0] == ws && !layout_is(ws, "splith");
-  bool defer = count_drift ? wd_defer_drift(wid, t.n, sn)
-                           : layout_only && wd_defer_layout(wid, t.n);
+  /* Уехавшее окно не ждёт close-событие: оно уже на другом столе. */
+  bool moved_out = snap_window_moved_out(sn, ws, root);
+  bool defer = !moved_out &&
+               (count_drift ? wd_defer_drift(wid, t.n, sn)
+                            : layout_only && wd_defer_layout(wid, t.n));
   if (defer) {
     if (g_debug)
       fprintf(stderr, "watchdog: ws=%" PRId64 " n=%d — %s, пауза\n", wid, t.n,
