@@ -715,19 +715,19 @@ static int64_t dead_master_ws(json_object *con, int64_t cid) {
   return first;
 }
 
-/* Есть ли в поддереве ws тайл с чужой мастер-меткой _m<other_ws>:
-   признак кросс-мониторного center-drop, после которого оба стола
-   потеряли свою _m и требуют пересчёта в watchdog. */
-static bool has_foreign_master_mark(json_object *n, int64_t wid) {
+/* Есть ли в поддереве ws тайл с чужой меткой демона (_m/_s/_p<other_ws>):
+   признак кросс-мониторного drag, после которого стол потерял свои метки
+   и требует пересчёта в watchdog. Новичок спавна таких меток не несёт,
+   поэтому watchdog не путает его с перенесённым окном. */
+static bool has_foreign_daemon_mark(json_object *n, int64_t wid) {
   json_object *marks = jarr(n, "marks");
   if (marks != nullptr) {
     size_t mc = json_object_array_length(marks);
     for (size_t mi = 0; mi < mc; mi++) {
       json_object *m = json_object_array_get_idx(marks, mi);
       const char *s = m != nullptr ? json_object_get_string(m) : nullptr;
-      char kind = 0;
       int64_t mw = 0;
-      if (parse_daemon_mark(s, &kind, &mw) && kind == 'm' && mw != wid)
+      if (parse_daemon_mark(s, nullptr, &mw) && mw != wid)
         return true;
     }
   }
@@ -736,7 +736,7 @@ static bool has_foreign_master_mark(json_object *n, int64_t wid) {
     return false;
   size_t cnt = json_object_array_length(nodes);
   for (size_t i = 0; i < cnt; i++)
-    if (has_foreign_master_mark(json_object_array_get_idx(nodes, i), wid))
+    if (has_foreign_daemon_mark(json_object_array_get_idx(nodes, i), wid))
       return true;
   return false;
 }

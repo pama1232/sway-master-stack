@@ -1268,6 +1268,15 @@ static void wd_defer_forget(int64_t wid) {
       g_wd_defer[i] = (WdDefer){0};
 }
 
+/* Отложенный дрейф обязан досчитать тики, даже если дерево не меняется:
+   иначе кэш сырого дерева навсегда скрывает стол за «деревья равны». */
+[[nodiscard]] static bool wd_defer_pending(void) {
+  for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++)
+    if (g_wd_defer[i].ws > 0)
+      return true;
+  return false;
+}
+
 [[nodiscard]] static bool wd_defer_drift(int64_t wid, int n,
                                          const Snap *sn) {
   if (sn == nullptr) {
@@ -1325,15 +1334,23 @@ static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
   t.ws_w = (wr != nullptr) ? jint(wr, "width") : 0;
   t.ws_h = (wr != nullptr) ? jint(wr, "height") : 0;
   collect(ws, ws, mk_m, mk_s, mk_p, &t);
-  if (t.has_fs)
+  if (t.has_fs) {
+    wd_defer_forget(wid);
     return false;
+  }
 
   bool drifted = structure_drift(&t, ws);
-  if (!drifted && t.n >= 2 && t.master_id <= 0 &&
-      (has_foreign_master_mark(ws, wid) || snap_peek(wid) != nullptr))
+  /* Одинокое окно без _m — тоже дрейф: drag мастера на пустой выход
+     Sway не шлёт как window::move, а прежний порог n>=2 оставлял такой
+     стол без мастера навсегда. Чужую метку или снимок требуем, чтобы
+     не опередить window::new у только что заспавненного окна. */
+  if (!drifted && t.n >= 1 && t.master_id <= 0 &&
+      (has_foreign_daemon_mark(ws, wid) || snap_peek(wid) != nullptr))
     drifted = true;
-  if (!drifted)
+  if (!drifted) {
+    wd_defer_forget(wid);
     return false;
+  }
   if (wd_defer_drift(wid, t.n, snap_peek(wid))) {
     if (g_debug)
       fprintf(stderr,
@@ -1383,7 +1400,9 @@ static bool heal_walk(int fd, json_object *root, json_object *n,
 }
 
 static void watchdog_check(int fd) {
-  json_object *tree = get_tree_watchdog(fd);
+  /* Пока висит отложенный дрейф, кэш «деревья равны» не должен
+     останавливать счёт тиков: читаем дерево заново. */
+  json_object *tree = get_tree_watchdog(fd, wd_defer_pending());
   if (tree == nullptr)
     return;
   bool structural = false;

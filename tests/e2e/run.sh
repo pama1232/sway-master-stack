@@ -719,6 +719,31 @@ t_move_jitter() {
     "move jitter: у прежнего мастера токена нет"
 }
 
+# Одинокое окно без _m на пустом столе: Sway не шлёт window::move при
+# drag в пустой стол, поэтому мастер обязан восстановиться watchdog'ом.
+t_watchdog_lone_master() {
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_wait_master "$(e2e_app 2)" || return 1
+
+  local app ws2id
+  app=$(e2e_app 2)
+  e2e_switch_ws 2 || return 1
+  swaymsg "[app_id=\"^$app$\"] move container to workspace 2" >/dev/null 2>&1 ||
+    true
+  e2e_settle 0.2
+  e2e_wait_master "$app" 2 || return 1
+  e2e_check_eq "$(e2e_stack_apps 2)" "" "одинокий мастер: стопки нет"
+
+  ws2id=$(e2e_ws_id 2) || return 1
+  swaymsg "[app_id=\"^$app$\"] unmark _m$ws2id" >/dev/null 2>&1 || true
+  e2e_settle 0.05
+  e2e_wait_master "$app" 2 || return 1
+  e2e_check_eq "$(e2e_master_app 2)" "$app" \
+    "watchdog вернул _m одинокому окну"
+  e2e_check_eq "$(e2e_leaf_count 2)" 1 "watchdog: одно окно"
+}
+
 # Прямые движения окна стопки: внутренний up/down — swap соседей,
 # край стопки — swap с мастером без `_p`, move right — зум с `_p` на
 # старом мастере. Всё одним пакетом, без нативного move и развала
@@ -936,6 +961,39 @@ t_long_names() {
 # Второй выход: move right из стопки уносит окно на соседний выход
 # мастером; повторный move right — no-op; move left возвращает его
 # мастером на исходный стол.
+t_drag_master_empty_output() {
+  local out ws2 ox oy app
+  out=$(e2e_create_output) || return 1
+  ws2=$(swaymsg -t get_workspaces -r 2>/dev/null |
+    jq -r --arg o "$out" '[.[] | select(.output == $o)][0].name // empty' 2>/dev/null)
+  if [ -z "$ws2" ]; then
+    e2e_fail "не удалось определить workspace на выходе '$out'"
+    return 1
+  fi
+  ox=$(swaymsg -t get_outputs -r 2>/dev/null |
+    jq -r --arg o "$out" '.[] | select(.name == $o) | .rect.x' 2>/dev/null)
+  oy=$(swaymsg -t get_outputs -r 2>/dev/null |
+    jq -r --arg o "$out" '.[] | select(.name == $o) | .rect.y' 2>/dev/null)
+
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_check_eq "$(e2e_leaf_count "$ws2")" 0 "пустой выход до drag"
+
+  app=$(e2e_app 2)
+  e2e_drag_to "$app" $((ox + 200)) $((oy + 200)) || return 1
+  e2e_wait_app_ws "$app" "$ws2" || return 1
+  # Sway не шлёт window::move при броске в пустой стол: мастер обязан
+  # появиться сам, без следующего события.
+  e2e_wait_master "$app" "$ws2" || return 1
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$app" \
+    "drag на пустой выход: окно стало мастером"
+  e2e_check_eq "$(e2e_leaf_count "$ws2")" 1 "drag на пустой выход: одно окно"
+  e2e_wait_master "$(e2e_app 1)" || return 1
+  e2e_check_eq "$(e2e_master_app)" "$(e2e_app 1)" \
+    "drag на пустой выход: источник выбрал мастер"
+}
+
 t_multi_output() {
   local out ws2
   out=$(e2e_create_output) || return 1
@@ -1905,6 +1963,7 @@ default_floating_border normal'
   run_case drag_center t_drag_center
   run_case drag_edges t_drag_edges
   run_case drag_output_spawn t_drag_output_spawn
+  run_case drag_master_empty_output t_drag_master_empty_output
   E2E_SWAY_EXTRA=
 else
   e2e_info "E2E: drag_center пропущен (нет wlrctl)"
@@ -1918,6 +1977,7 @@ for_window [app_id="^sms-spawn_away-3$"] move container to workspace 2'
 run_case spawn_away t_spawn_away
 E2E_SWAY_EXTRA=
 run_case edge_moves t_edge_moves
+run_case watchdog_lone_master t_watchdog_lone_master
 run_case move_jitter t_move_jitter
 run_case stack_moves t_stack_moves
 run_case proportion_stability t_proportion_stability

@@ -259,13 +259,13 @@ static void wd_raw_free(void) {
   g_wd_raw_valid = false;
 }
 
-[[nodiscard]] static json_object *get_tree_watchdog(int fd) {
+[[nodiscard]] static json_object *get_tree_watchdog(int fd, bool force) {
   for (int attempt = 0; attempt < 2; attempt++) {
     size_t len;
     uint8_t *buf = get_tree_payload(fd, &len);
     if (buf == nullptr)
       return nullptr;
-    if (g_wd_raw_valid && len == g_wd_raw_len &&
+    if (!force && g_wd_raw_valid && len == g_wd_raw_len &&
         memcmp(buf, g_wd_raw, len) == 0) {
       free(buf);
       if (g_debug)

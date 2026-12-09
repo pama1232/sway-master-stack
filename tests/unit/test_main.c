@@ -663,8 +663,10 @@ static void test_watchdog_defer(void) {
   b->master = 9;
   b->n = 3; /* всего 4 */
   CHECK(!wd_defer_drift(4, 3, nullptr)); /* нет снимка — не ждём */
+  CHECK(!wd_defer_pending());
   /* Два стола со спавнами в полёте не сбивают счётчики друг друга. */
   CHECK(wd_defer_drift(4, 4, a)); /* окно появилось — пауза */
+  CHECK(wd_defer_pending());
   CHECK(wd_defer_drift(7, 5, b));
   CHECK(wd_defer_drift(4, 4, a));
   CHECK(wd_defer_drift(7, 5, b));
@@ -677,6 +679,12 @@ static void test_watchdog_defer(void) {
   CHECK(wd_defer_drift(4, 2, a));
   CHECK(wd_defer_drift(4, 2, a));
   CHECK(!wd_defer_drift(4, 2, a));
+  /* После лечения/форgetа счётчик не должен висеть вечно: иначе
+     watchdog заново парсит неизменное дерево каждый тик. */
+  wd_defer_forget(4);
+  CHECK(wd_defer_pending());
+  wd_defer_forget(7);
+  CHECK(!wd_defer_pending());
   memset(g_snap, 0, sizeof g_snap);
   memset(g_wd_defer, 0, sizeof g_wd_defer);
 }
@@ -1655,7 +1663,7 @@ static void test_watchdog_cache(void) {
 
   /* первый ответ разбирается и попадает в кэш */
   CHECK(ipc_send(sv[1], GET_TREE, a, strlen(a)));
-  json_object *t = get_tree_watchdog(sv[0]);
+  json_object *t = get_tree_watchdog(sv[0], false);
   CHECK(t != nullptr);
   if (t != nullptr) {
     CHECK(jint(t, "id") == 4);
@@ -1664,11 +1672,20 @@ static void test_watchdog_cache(void) {
 
   /* байт в байт тот же ответ — разбор пропущен */
   CHECK(ipc_send(sv[1], GET_TREE, a, strlen(a)));
-  CHECK(get_tree_watchdog(sv[0]) == nullptr);
+  CHECK(get_tree_watchdog(sv[0], false) == nullptr);
+
+  /* force: отложенный дрейф обязан перечитать то же дерево */
+  CHECK(ipc_send(sv[1], GET_TREE, a, strlen(a)));
+  t = get_tree_watchdog(sv[0], true);
+  CHECK(t != nullptr);
+  if (t != nullptr) {
+    CHECK(jint(t, "id") == 4);
+    json_object_put(t);
+  }
 
   /* дерево изменилось — снова разбираем */
   CHECK(ipc_send(sv[1], GET_TREE, b, strlen(b)));
-  t = get_tree_watchdog(sv[0]);
+  t = get_tree_watchdog(sv[0], false);
   CHECK(t != nullptr);
   if (t != nullptr) {
     CHECK(jint(t, "id") == 5);
@@ -1678,7 +1695,7 @@ static void test_watchdog_cache(void) {
   /* сброс после лечения: те же байты обязаны перечитаться */
   wd_raw_forget();
   CHECK(ipc_send(sv[1], GET_TREE, b, strlen(b)));
-  t = get_tree_watchdog(sv[0]);
+  t = get_tree_watchdog(sv[0], false);
   CHECK(t != nullptr);
   if (t != nullptr) {
     CHECK(jint(t, "id") == 5);
@@ -1688,7 +1705,7 @@ static void test_watchdog_cache(void) {
   /* другая длина — сравнение байт не должно зацепиться за старый хвост */
   const char *longer = "{\"id\":4000,\"layout\":\"splith\"}";
   CHECK(ipc_send(sv[1], GET_TREE, longer, strlen(longer)));
-  t = get_tree_watchdog(sv[0]);
+  t = get_tree_watchdog(sv[0], false);
   CHECK(t != nullptr);
   if (t != nullptr) {
     CHECK(jint(t, "id") == 4000);
@@ -1699,7 +1716,7 @@ static void test_watchdog_cache(void) {
   wd_raw_forget();
   CHECK(ipc_send(sv[1], GET_TREE, "not-json", 8));
   CHECK(ipc_send(sv[1], GET_TREE, a, strlen(a)));
-  t = get_tree_watchdog(sv[0]);
+  t = get_tree_watchdog(sv[0], false);
   CHECK(t != nullptr);
   if (t != nullptr) {
     CHECK(jint(t, "id") == 4);
