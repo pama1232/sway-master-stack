@@ -496,6 +496,7 @@ e2e_stack_layout() {
 # плавающим должен остаться ровно один новичок, а не два окна стопки.
 # Sway представляет плавающее окно узлом type=floating_con с app_id;
 # дочерний con у него может отсутствовать, поэтому тип надо учитывать.
+# Sway 1.9 не отдаёт поле floating — для floating_con это и есть признак.
 e2e_floating_apps() {
   local ws=${1:-$E2E_CASE_WS} j
   j=$(e2e_ws_json "$ws")
@@ -504,7 +505,9 @@ e2e_floating_apps() {
     [.. | objects
      | select((.type? == "con" or .type? == "floating_con")
               and (.app_id? != null)
-              and (((.floating? // "auto_off") | test("_on$"))))
+              and (((.floating? //
+                      (if .type == "floating_con" then "auto_on"
+                       else "auto_off" end)) | test("_on$"))))
      | .app_id]
     | unique | join(" ")' <<<"$j" 2>/dev/null
 }
