@@ -258,6 +258,13 @@ static void test_json_helpers(void) {
   f = json("{}");
   CHECK(!is_floating(f));
   json_object_put(f);
+  /* Sway 1.9: поля "floating" нет, только type */
+  f = json("{\"type\":\"floating_con\"}");
+  CHECK(is_floating(f));
+  json_object_put(f);
+  f = json("{\"type\":\"con\"}");
+  CHECK(!is_floating(f));
+  json_object_put(f);
   CHECK(!is_floating(nullptr));
 }
 

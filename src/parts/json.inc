@@ -46,8 +46,13 @@ static bool layout_is(json_object *n, const char *want) {
 
 static bool is_floating(json_object *n) {
   const char *f = jstr(n, "floating");
-  return f != nullptr &&
-         (strcmp(f, "auto_on") == 0 || strcmp(f, "user_on") == 0);
+  if (f != nullptr)
+    return strcmp(f, "auto_on") == 0 || strcmp(f, "user_on") == 0;
+  /* Sway 1.9 ещё не отдаёт поле "floating": плавающий контейнер
+     определяется только по type. Без этого новые плавающие окна и
+     возврат из скретчпада на старом Sway считались тайловыми. */
+  const char *type = jstr(n, "type");
+  return type != nullptr && strcmp(type, "floating_con") == 0;
 }
 
 /* Лист-«con» без детей, не плавающий и не в скретчпаде. nodes передаётся
