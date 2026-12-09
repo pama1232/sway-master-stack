@@ -1254,10 +1254,15 @@ static void reconcile(int fd) { reconcile_act(fd, &ACT_NONE, 0); }
 constexpr int WATCHDOG_DEFER_TICKS = 3;
 constexpr int WATCHDOG_DEFER_SLOTS = 16;
 
+/* Спавн/смерть в полёте и смена layout ждут window::move, но по разным
+   причинам, поэтому счётчики не должны сбивать друг друга. */
+typedef enum { WD_DEFER_COUNT = 0, WD_DEFER_LAYOUT } WdDeferKind;
+
 typedef struct {
   int64_t ws;
   int n;
   int ticks;
+  WdDeferKind kind;
 } WdDefer;
 
 static WdDefer g_wd_defer[WATCHDOG_DEFER_SLOTS];
@@ -1277,6 +1282,32 @@ static void wd_defer_forget(int64_t wid) {
   return false;
 }
 
+static WdDefer *wd_defer_slot(int64_t wid) {
+  WdDefer *free_slot = nullptr;
+  for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++) {
+    if (g_wd_defer[i].ws == wid)
+      return &g_wd_defer[i];
+    if (free_slot == nullptr && g_wd_defer[i].ws == 0)
+      free_slot = &g_wd_defer[i];
+  }
+  /* столы с дрейфом переживут один лишний тик */
+  return (free_slot != nullptr) ? free_slot : &g_wd_defer[0];
+}
+
+static bool wd_defer_tick(int64_t wid, int n, WdDeferKind kind) {
+  WdDefer *d = wd_defer_slot(wid);
+  if (d->ws != wid || d->n != n || d->kind != kind) {
+    d->ws = wid;
+    d->n = n;
+    d->kind = kind;
+    d->ticks = 0;
+  }
+  if (d->ticks >= WATCHDOG_DEFER_TICKS)
+    return false;
+  d->ticks++;
+  return true;
+}
+
 [[nodiscard]] static bool wd_defer_drift(int64_t wid, int n,
                                          const Snap *sn) {
   if (sn == nullptr) {
@@ -1290,29 +1321,16 @@ static void wd_defer_forget(int64_t wid) {
     wd_defer_forget(wid);
     return false;
   }
-  WdDefer *d = nullptr;
-  for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++)
-    if (g_wd_defer[i].ws == wid) {
-      d = &g_wd_defer[i];
-      break;
-    }
-  if (d == nullptr)
-    for (int i = 0; i < WATCHDOG_DEFER_SLOTS; i++)
-      if (g_wd_defer[i].ws == 0) {
-        d = &g_wd_defer[i];
-        break;
-      }
-  if (d == nullptr) /* столы с дрейфом переживут один лишний тик */
-    d = &g_wd_defer[0];
-  if (d->ws != wid || d->n != n) {
-    d->ws = wid;
-    d->n = n;
-    d->ticks = 0;
-  }
-  if (d->ticks >= WATCHDOG_DEFER_TICKS)
-    return false;
-  d->ticks++;
-  return true;
+  return wd_defer_tick(wid, n, WD_DEFER_COUNT);
+}
+
+/* move up/down мастера Sway применяет до доставки window::move: watchdog
+   может увидеть уже перевёрнутый layout и починить его раньше события.
+   Тогда восстановительные move-команды оставят эхо, которое съест сам
+   жест. Даём очереди событий шанс отработать; если событие потерялось,
+   обычное лечение случится после WATCHDOG_DEFER_TICKS. */
+[[nodiscard]] static bool wd_defer_layout(int64_t wid, int n) {
+  return wd_defer_tick(wid, n, WD_DEFER_LAYOUT);
 }
 
 static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
@@ -1340,22 +1358,31 @@ static bool heal_ws_drift(int fd, json_object *root, json_object *ws) {
   }
 
   bool drifted = structure_drift(&t, ws);
+  const Snap *sn = snap_peek(wid);
   /* Одинокое окно без _m — тоже дрейф: drag мастера на пустой выход
      Sway не шлёт как window::move, а прежний порог n>=2 оставлял такой
      стол без мастера навсегда. Чужую метку или снимок требуем, чтобы
      не опередить window::new у только что заспавненного окна. */
   if (!drifted && t.n >= 1 && t.master_id <= 0 &&
-      (has_foreign_daemon_mark(ws, wid) || snap_peek(wid) != nullptr))
+      (has_foreign_daemon_mark(ws, wid) || sn != nullptr))
     drifted = true;
   if (!drifted) {
     wd_defer_forget(wid);
     return false;
   }
-  if (wd_defer_drift(wid, t.n, snap_peek(wid))) {
+  /* Дрейф только по layout при мастере в слоте 0 — это может быть
+     move up/down, чьё event ещё в очереди. Не чиним раньше события. */
+  int total = (sn != nullptr && sn->master > 0) ? sn->n + 1 : 0;
+  bool count_drift = sn != nullptr && t.n != total;
+  bool layout_only = t.n >= 2 && t.master_id == t.id[0] &&
+                     t.parent[0] == ws && !layout_is(ws, "splith");
+  bool defer = count_drift ? wd_defer_drift(wid, t.n, sn)
+                           : layout_only && wd_defer_layout(wid, t.n);
+  if (defer) {
     if (g_debug)
-      fprintf(stderr,
-              "watchdog: ws=%" PRId64 " n=%d — спавн/смерть в полёте, пауза\n",
-              wid, t.n);
+      fprintf(stderr, "watchdog: ws=%" PRId64 " n=%d — %s, пауза\n", wid, t.n,
+              count_drift ? "спавн/смерть в полёте"
+                          : "layout ждёт window::move");
     return false;
   }
 

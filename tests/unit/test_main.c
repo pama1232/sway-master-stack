@@ -679,6 +679,14 @@ static void test_watchdog_defer(void) {
   CHECK(wd_defer_drift(4, 2, a));
   CHECK(wd_defer_drift(4, 2, a));
   CHECK(!wd_defer_drift(4, 2, a));
+  /* Смена layout ждёт event столько же тиков, но своим счётчиком:
+     иначе она сбрасывала бы паузу спавна и наоборот. */
+  CHECK(wd_defer_layout(9, 4));
+  CHECK(wd_defer_pending());
+  CHECK(wd_defer_layout(9, 4));
+  CHECK(wd_defer_layout(9, 4));
+  CHECK(!wd_defer_layout(9, 4));
+  wd_defer_forget(9);
   /* После лечения/форgetа счётчик не должен висеть вечно: иначе
      watchdog заново парсит неизменное дерево каждый тик. */
   wd_defer_forget(4);
