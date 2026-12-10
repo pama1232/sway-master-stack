@@ -67,6 +67,7 @@ static void reset_runtime(void) {
   g_debug = false;
   MASTER_PCT = 55;
   g_fs_n = 0;
+  g_promote_n = 0;
   g_retile_retry = false;
   g_recent_spawn_n = 0;
 }
@@ -2098,6 +2099,38 @@ static void test_spawn_fs_race(void) {
   CHECK(spawn_fs_candidate(100 + RECENT_SPAWN_MAX + 1, 1000));
 }
 
+/* ══════════════ закрытие fullscreen ══════════════ */
+
+static void test_close_fs_flushes_promote(void) {
+  reset_runtime();
+
+  /* Последнее fullscreen-окно плавающее: очередь отложенных спавнов
+     обязана опустеть, хотя тайловый канон трогать не нужно. */
+  fs_add(11);
+  promote_add(22);
+  json_object *con =
+      json("{\"id\":11,\"type\":\"floating_con\",\"floating\":\"user_on\","
+           "\"fullscreen_mode\":1}");
+  on_win_close(-1, con, 11);
+  json_object_put(con);
+  CHECK(g_fs_n == 0);
+  CHECK(!fs_has(11));
+  CHECK(g_promote_n == 0);
+
+  /* Пока остаётся другое fullscreen-окно, очередь не трогаем. */
+  reset_runtime();
+  fs_add(11);
+  fs_add(33);
+  promote_add(22);
+  con = json("{\"id\":11,\"type\":\"floating_con\",\"floating\":\"user_on\","
+             "\"fullscreen_mode\":1}");
+  on_win_close(-1, con, 11);
+  json_object_put(con);
+  CHECK(g_fs_n == 1);
+  CHECK(fs_has(33));
+  CHECK(g_promote_n == 1);
+}
+
 /* ══════════════ переполнение пачки ретайла (B2) ══════════════ */
 
 static void test_retile_batch_overflow(void) {
@@ -3382,6 +3415,7 @@ int main(void) {
   test_move_event_is_drag();
   test_retile_unmark_foreign();
   test_spawn_fs_race();
+  test_close_fs_flushes_promote();
   test_retile_batch_overflow();
   test_retile_presend_cancel();
   test_retile_partner_snapshot();

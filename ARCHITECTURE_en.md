@@ -598,7 +598,7 @@ plus AddressSanitizer and UndefinedBehaviorSanitizer.
 
 `tests/unit/test_main.c` includes `src/main.c` directly with
 `#define main sms_main`. This makes static functions testable without
-extracting them into a separate library. There are 796 checks now.
+extracting them into a separate library. There are 802 checks now.
 Covered: name escaping, JSON accessors, tile collection, proportions,
 snapshots, echo cache, command building, IPC framing, POSIX I/O, focus
 lookup, event handling, the master invariant used by the center-swap
@@ -608,8 +608,9 @@ changed one is), runtime bind parsing, the shared `retile_canonical`
 predicate, the direct master flip, the "master right" plan
 (`flip`/`none`; the `_p` memory is handled by a separate direct return
 in `control_right`), the pre-swap rule and token lifecycle, spawn
-promotion with a missing or out-of-slot `_m`, and the fullscreen spawn
-race (entry/exit, one-time restore).
+promotion with a missing or out-of-slot `_m`, the fullscreen spawn
+race (entry/exit, one-time restore), and promotion after closing the last
+fullscreen window.
 
 Run:
 

@@ -202,10 +202,12 @@ static void on_win_close(int cmd_fd, json_object *con, int64_t cid) {
     } else if (!close_fast(cmd_fd, cid)) {
       run_retile(cmd_fd, &ACT_NONE, 0);
     }
-  } else if (!is_floating(con) && was_fs) {
+  } else if (was_fs) {
     /* окно вышло из дерева вместе с fullscreen: сначала собираем
-       канон из сырого дерева, затем промоутируем отложенные спавны */
-    run_retile(cmd_fd, &ACT_NONE, 0);
+       канон из сырого дерева (плавающее окно на тайлинг не влияет),
+       затем промоутируем отложенные спавны */
+    if (!is_floating(con))
+      run_retile(cmd_fd, &ACT_NONE, 0);
     if (!fs_any())
       promote_flush(cmd_fd);
   }

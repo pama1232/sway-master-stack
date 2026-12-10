@@ -242,7 +242,11 @@ workspace is still a valid focus target.
 
 `WS-1` `workspace::init` and `workspace::rename` install or refresh the
 pre-swap rule for the workspace and canonicalize it. A renamed workspace
-gets a new token generation; the old rule is left harmless in Sway.
+gets a new token generation; the old rule is left harmless in Sway. If no
+rule can be installed (the name is at least `WSNAME_MAX` bytes, contains
+`'`, `"` or `\`, or the rule table is full), this path skips
+canonicalization: such a workspace has no pre-swap token to reclaim, and
+rename does not change its layout.
 
 `WS-2` `workspace::empty` clears the workspace's pre-swap token so a
 window that left with the last container cannot pull a future spawn back
@@ -528,7 +532,7 @@ the E2E suite. The current baseline is:
 
 | Suite | Count |
 | --- | --- |
-| Unit checks | 796 |
+| Unit checks | 802 |
 | E2E scenarios | 33 |
 | E2E checks | 414 |
 
@@ -538,11 +542,11 @@ the E2E suite. The current baseline is:
 | --- | --- | --- | --- |
 | Marks and guards | `MARK-*`, `LIMIT-1` | `test_parse_daemon_mark`, `test_ws_guard`, `test_ws_focus_cmd`, `test_parse_ps_mark_strict` | `long_names` |
 | Layout and proportions | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
-| Spawn and close | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_close_fast`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
+| Spawn and close | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
 | Direct moves | `MOVE-*` | `test_direct_flip_plan`, `test_master_right_plan`, `test_control_parse_move`, `test_bind_plans` | `zoom`, `left_direct`, `edge_moves`, `stack_moves`, `n2_edges`, `master_right_rotates`, `master_right_swap`, `master_right_stale_p`, `n2_swap` |
 | Drag | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_master_empty_output` |
 | Watchdog | `WD-*` | `test_watchdog_defer`, `test_watchdog_moved_out`, `test_watchdog_cache`, `test_stack_wrapper_heal` | `watchdog_lone_master`, `move_jitter` |
-| Fullscreen | `FS-*` | `test_spawn_fs_race` | `fullscreen` |
+| Fullscreen | `FS-*` | `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
 | Multi-output | `DRAG-5`, `MOVE-*` | `test_output_right_of` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn` |
 | Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
 | Bind interception | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
