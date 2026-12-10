@@ -229,8 +229,11 @@ container exists, sits directly under the workspace, and is not `splith`
 the regular `retile_ws` in native DFS order: 0–3 commands (re-mark
 `_m`/`_s`, `split none` for a singleton wrapper, `split vertical`,
 `resize 55 ppt`). A healthy workspace costs one
-`GET_TREE` and zero commands; workspaces without `_m` or with a mark on a
-non-slot are left alone. All workspaces are checked, so cross-workspace
+`GET_TREE` and zero commands. A workspace without an `_m` holder is
+normally left alone; the exception is a foreign daemon mark on a window
+or an existing snapshot, which means a managed container was dropped
+there without `window::move` (a master dragged to an empty output). The
+workspace is healed. All workspaces are checked, so cross-workspace
 swaps are covered too.
 
 Sway inserts or removes a container before the corresponding
@@ -238,7 +241,10 @@ Sway inserts or removes a container before the corresponding
 differs from the cached snapshot, the drift may therefore be a spawn or
 death in flight: the watchdog postpones the heal for 3 ticks (300 ms)
 so the event path can handle it; a lost event is still healed after the
-pause.
+pause. If a window listed in the snapshot is gone from this workspace
+but is still present elsewhere in the tree, it was moved rather than
+closed: the defer is skipped and the source workspace is healed in the
+same tick as the destination.
 
 The raw `GET_TREE` reply is cached: when the next tick receives a
 byte-identical JSON payload, `json_tokener_parse` is skipped, since
@@ -591,11 +597,12 @@ plus AddressSanitizer and UndefinedBehaviorSanitizer.
 
 `tests/unit/test_main.c` includes `src/main.c` directly with
 `#define main sms_main`. This makes static functions testable without
-extracting them into a separate library. There are 777 checks now.
+extracting them into a separate library. There are 796 checks now.
 Covered: name escaping, JSON accessors, tile collection, proportions,
 snapshots, echo cache, command building, IPC framing, POSIX I/O, focus
 lookup, event handling, the master invariant used by the center-swap
-watchdog, the raw-tree cache (an identical reply is not parsed, a
+watchdog, the moved-out check that skips the close/spawn defer, the
+raw-tree cache (an identical reply is not parsed, a
 changed one is), runtime bind parsing, the shared `retile_canonical`
 predicate, the direct master flip, the "master right" plan
 (`flip`/`none`; the `_p` memory is handled by a separate direct return
@@ -628,8 +635,9 @@ runtime `move up/down` interception (requires `wtype`), master to the
 right output (including the direct `_p` zoom return), master-right swap
 without an output (n=3 and n=2, including stale `_p`), the `move left`
 bind on two outputs (requires `wtype`), an empty source workspace after
-a cross-output move followed by a spawn, and a second output. That is
-31 scenarios / 407 checks in total.
+a cross-output move followed by a spawn, a master dragged to an empty
+output, a lone-master watchdog regression (also runs without `wlrctl`),
+and a second output. That is 33 scenarios / 414 checks in total.
 
 ```sh
 tests/e2e/run.sh
