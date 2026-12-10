@@ -5,6 +5,7 @@
 кто сопровождает код, а не только запускает его.
 
 - [English version](ARCHITECTURE_en.md)
+- [Спецификация поведения](SPEC_ru.md)
 - [README](README_ru.md)
 
 ---

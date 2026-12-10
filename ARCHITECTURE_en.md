@@ -5,6 +5,7 @@ event pipeline, the fast paths, and the test system. It is aimed at
 maintainers, not only at users.
 
 - [Русская версия](ARCHITECTURE_ru.md)
+- [Behavior specification](SPEC.md)
 - [README](README.md)
 
 ---

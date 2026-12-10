@@ -124,6 +124,8 @@ user stays on the emptied workspace.
 - `ARCHITECTURE_ru.md` and `ARCHITECTURE_en.md`: internal design. When you
   change the event pipeline, fast paths, state or `src/` layout, update both
   versions.
+- `SPEC.md` and `SPEC_ru.md`: normative, externally observable behavior.
+  When behavior changes, update the spec and the tests together.
 - `tests/README.md`: test harness.
 - `CHANGELOG.md`: user-facing history.
 

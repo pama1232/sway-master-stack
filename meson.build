@@ -123,7 +123,7 @@ install_symlink('sway-master-stack',
 
 install_data(
   ['README.md', 'README_ru.md', 'CHANGELOG.md', 'LICENSE',
-   'ARCHITECTURE_ru.md', 'ARCHITECTURE_en.md'],
+   'ARCHITECTURE_ru.md', 'ARCHITECTURE_en.md', 'SPEC.md', 'SPEC_ru.md'],
   install_dir: get_option('datadir') / 'doc' / meson.project_name(),
 )
 

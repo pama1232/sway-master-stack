@@ -147,6 +147,7 @@ are sent as one IPC batch, usually without a `get_tree` round trip.
 
 The daemon is one C23 translation unit built with Meson. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the build, test and commit rules,
+[SPEC.md](SPEC.md) for the normative behavior contract,
 [ARCHITECTURE_en.md](ARCHITECTURE_en.md) for the internal design, and
 [tests/README.md](tests/README.md) for the test harness.
 

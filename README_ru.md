@@ -147,7 +147,8 @@ SMS_DEBUG=1 sway-mstack
 ## Разработка
 
 Демон — один translation unit на C23, сборка через Meson. Правила сборки,
-тестов и коммитов — в [CONTRIBUTING_ru.md](CONTRIBUTING_ru.md), внутреннее
+тестов и коммитов — в [CONTRIBUTING_ru.md](CONTRIBUTING_ru.md),
+нормативный контракт поведения — в [SPEC_ru.md](SPEC_ru.md), внутреннее
 устройство — в [ARCHITECTURE_ru.md](ARCHITECTURE_ru.md), тестовый harness —
 в [tests/README.md](tests/README.md).
 
