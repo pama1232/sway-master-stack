@@ -38,12 +38,11 @@ give you dwm-style zoom. The daemon runs as a normal Sway client, talks over
 - Automatic master/stack layout on every workspace. The newest window becomes
   the master immediately; the previous master joins the top of the stack.
   Floating windows that become tiled are promoted the same way.
-- Zoom with the standard bindings. On a stacked window `move left` promotes it
-  with one direct swap. A master keeps the native move and can travel to the
-  output on the left. `move right` on the master first restores a remembered
-  zoom, otherwise swaps it with the stack top; a lone master can move to the
-  right output. On a stacked window `move right` moves it to the right output
-  when one exists, otherwise promotes it.
+- Zoom with the standard bindings. A stacked window moves to the master with
+  `move left` in one direct swap. The master keeps the native move and can
+  travel to the left output; `move right` first restores a remembered zoom,
+  otherwise swaps it with the stack top. The full table is in
+  [Usage](#usage).
 - `move up` and `move down` on the master swap it with the top or bottom of the
   stack in one batch, without an intermediate full-width frame.
 - Mouse drag keeps the layout. Drop on the left edge of the master to promote;
@@ -55,11 +54,10 @@ give you dwm-style zoom. The daemon runs as a normal Sway client, talks over
   never modified.
 - Fullscreen windows are left alone. A window spawned during fullscreen is
   queued and promoted when the last fullscreen exits.
-- Works well with multiple monitors. Windows stay on their output when the
-  master closes, and focus stays on the workspace. Spawn snapshots are checked
-  against the live tree before use.
-- No compositor patch, plugin, custom Sway build or config file. About 2–3 MB
-  RSS in a release build; idle CPU is effectively zero.
+- Windows stay on their output when the master closes, and focus stays on the
+  workspace. Spawn snapshots are checked against the live tree before use.
+- No compositor patch, plugin, custom Sway build or config file. The release
+  build takes about 2–3 MB RSS; the bench measures 0 ms CPU while idle.
 
 ## Install
 
@@ -129,8 +127,7 @@ Run the daemon with debug logging:
 SMS_DEBUG=1 sway-mstack
 ```
 
-Make sure it starts inside a Sway session, so `$SWAYSOCK` is set. Layout changes
-are sent as one IPC batch, usually without a `get_tree` round trip.
+Start it inside a Sway session so `$SWAYSOCK` is set.
 
 ## How it compares
 
