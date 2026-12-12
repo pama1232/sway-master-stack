@@ -1,6 +1,5 @@
 /* control.inc — control-сокет демона и клиентский режим move up/down/right/left.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
  * Демон слушает Unix-сокет в $XDG_RUNTIME_DIR (override SMS_SOCKET).
  * Runtime-бинд запускает `<self> move up|down|right|left`; клиент спрашивает
  * демон, можно ли сделать прямой шаг. Демон отвечает direct/fallback:
@@ -228,11 +227,9 @@ static bool control_flip_focus(int cmd_fd, ControlFocus *f, bool down) {
   return done;
 }
 
-/* ── Прямые движения окна стопки ──
-   Раньше любое движение не-мастера уходило нативным move, Sway
-   рассыпал стопку в полосы на 3–5 кадров, и демон собирал её обратно.
-   Теперь край стопки меняется с мастером одним swap, а внутренний
-   сдвиг — swap'ом соседей в splitv. */
+/* Прямые движения окна стопки: край меняется с мастером одним swap,
+   внутренний сдвиг — swap'ом соседей в splitv. Нативный move рассыпал
+   бы стопку в полосы на 3–5 кадров. */
 
 /* Снимок: id и ширина едут со слотом, marks остаются на контейнерах. */
 static void control_swap_slots(Tiled *t, int i, int j) {

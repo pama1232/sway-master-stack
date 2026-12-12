@@ -1,12 +1,8 @@
 /* json.inc — NULL-безопасные доступоры json-c.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
- * Порядок включения повторяет прежний порядок объявлений в main.c.
  * Лукапы полей, проверки типа/плавающего состояния и разбор дерева. */
 
 #include "../sms.h"
-
-/* ── NULL-безопасные доступоры (заимствованные ссылки) ── */
 
 static json_object *jget(json_object *o, const char *key) {
   json_object *v = nullptr;

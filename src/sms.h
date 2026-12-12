@@ -35,7 +35,7 @@
 
 #include <json-c/json.h>
 
-/* ══════════════ ТЮНИНГ ══════════════ */
+/* Тюнинг */
 static int MASTER_PCT = 55; /* доля мастера, %; `sms N`, N = 10..90 */
 constexpr int PCT_TOLERANCE = 3;
 constexpr int TILED_MAX = 64;

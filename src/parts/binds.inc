@@ -1,6 +1,5 @@
 /* binds.inc — runtime-перехват move up/down/right/left в биндах Sway.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
  * Конфиг юзера не трогаем: читаем GET_CONFIG, находим top-level
  * bindsym/bindcode с командой ровно «move up»/«move down»/«move right»/
  * «move left» и заменяем их на runtime-бинды, ведущие в control-сокет

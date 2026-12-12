@@ -1,7 +1,5 @@
 /* events.inc — Обработчики событий окна и воркспейса.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
- * Порядок включения повторяет прежний порядок объявлений в main.c.
  * Эхо/спавн/смерть/move, трекинг стола и поиск фокуса. */
 
 #include "../sms.h"
@@ -47,11 +45,11 @@ static void center_win(int cmd_fd, int64_t cid) {
   send_standalone_cmd(cmd_fd, cmd);
 }
 
-/* ── Отложенное промоутирование спавна ──
+/* Отложенное промоутирование спавна
    Новое окно, пришедшее во время fullscreen (само или чужого), нельзя
    свапать с _m: Sway унесёт fullscreen_mode. Запоминаем его и
    канонизируем, когда fullscreen-окон не останется. Последний
-   спавн побеждает — как и в обычном пути. ── */
+   спавн побеждает — как и в обычном пути. */
 
 #define PROMOTE_MAX 16
 static int64_t g_promote[PROMOTE_MAX];
@@ -310,7 +308,7 @@ static void on_win_fullscreen(int cmd_fd, json_object *con, int64_t cid) {
     promote_flush(cmd_fd);
 }
 
-/* ── События окон: плоский диспетчер по типу события. ── */
+/* События окон: плоский диспетчер по типу события. */
 
 static void handle_event(int sub_fd, int cmd_fd, json_object *ev) {
   if (ev == nullptr)
@@ -358,7 +356,7 @@ static void timed_handle_event(int sub_fd, int cmd_fd, json_object *ev) {
           ch != nullptr ? ch : "?", cid, us);
 }
 
-/* ── workspace-события: только focus — трекинг стола для слепых путей. ── */
+/* workspace-события: только focus — трекинг стола для слепых путей. */
 
 static void handle_ws_event(int cmd_fd, json_object *ev) {
   if (ev == nullptr)
@@ -422,8 +420,8 @@ static void handle_ws_event(int cmd_fd, json_object *ev) {
   }
 }
 
-/* ── Сфокусированный лист (тайл или плавающее) + его воркспейс;
-   пустой сфокусированный стол отдаёт сам узел ws (focused:true) ── */
+/* Сфокусированный лист (тайл или плавающее) + его воркспейс;
+   пустой сфокусированный стол отдаёт сам узел ws (focused:true) */
 
 static json_object *find_focused(json_object *n, json_object *ws,
                                  json_object **ws_out) {

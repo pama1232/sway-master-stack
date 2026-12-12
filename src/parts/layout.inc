@@ -1,7 +1,5 @@
 /* layout.inc — Гварды воркспейса, разбор меток и сбор тайлов.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
- * Порядок включения повторяет прежний порядок объявлений в main.c.
  * Экранирование имён для критериев Sway, DFS-сбор Tiled и idx_of. */
 
 #include "../sms.h"
@@ -32,11 +30,11 @@ static bool parse_daemon_mark(const char *s, char *kind_out, int64_t *ws_out) {
   return true;
 }
 
-/* ── Гвард стола для слепых пачек: workspace="^имя$" — критерии sway
+/* Гвард стола для слепых пачек: workspace="^имя$" — критерии sway
    матчатся как PCRE (i3 userguide: «…are actually regular
-   expressions»). Эскейп — РОВНО ОДИН бэкслэш перед не-алнумерическим
+   expressions»). Эскейп — ровно один бэкслэш перед не-алнумерическим
    ASCII-байтом: критерии-парсер sway (criteria.c, unescape) съедает
-   бэкслэш ТОЛЬКО перед кавычкой, остальное PCRE получает как есть
+   бэкслэш только перед кавычкой, остальное PCRE получает как есть
    (проверено на живом sway 1.10: «\:\ » матчит «: », «\\:» — уже
    нет). Байты ≥0x80 (UTF-8) — не метасимволы, идут как есть:
    поштучное эскейпирование разрывало последовательность и валило
@@ -44,7 +42,7 @@ static bool parse_daemon_mark(const char *s, char *kind_out, int64_t *ws_out) {
    имени — «\"», бэкслэш — «\\»; имя, кончающееся на «\», с «\»
    перед кавычкой или с контроль-байтами — отказ (false = слепой
    путь молчит, честный путь с get_tree расставит сам): такие хвосты
-   ломают поиск закрывающей кавычки критерия. ── */
+   ломают поиск закрывающей кавычки критерия. */
 static bool ws_guard(char *out, size_t cap, const char *name) {
   if (name == nullptr || name[0] == '\0' || cap < 16)
     return false;
@@ -78,7 +76,7 @@ static bool ws_guard(char *out, size_t cap, const char *name) {
   return true;
 }
 
-/* ── Удержание фокуса на ПУСТОМ столе: критерии sway матчат только
+/* Удержание фокуса на пустом столе: критерии sway матчат только
    контейнеры (tiling+floating; root_for_each_container в исходниках
    sway воркспейс-узел кандидатом не делает) — на опустевшем столе
    `[workspace="…"] focus` всегда даёт «No matching node». Поэтому
@@ -89,7 +87,7 @@ static bool ws_guard(char *out, size_t cap, const char *name) {
    проходят как есть. Отказ (false = ничего не посылать): имена,
    перехватываемые парсером как ключевые слова, и имена с кавычками/
    бэкслэшем/контроль-байтами — они не переживают парсер. Отказ
-   безвреден: фокус просто не удерживаем. ── */
+   безвреден: фокус не удерживается. */
 static bool ws_focus_cmd(char *out, size_t cap, const char *name) {
   static const char *const kw[] = {"next",           "prev",
                                    "current",        "back_and_forth",
@@ -109,8 +107,8 @@ static bool ws_focus_cmd(char *out, size_t cap, const char *name) {
   return n > 0 && (size_t)n < cap;
 }
 
-/* ── Сбор тайлов: один DFS, порядок дерева (= визуальный порядок).
-   Массивы — СЛОТЫ: id/parent/rw[i] описывают слот i, а не окно. ── */
+/* Сбор тайлов: один DFS, порядок дерева (= визуальный порядок).
+   Массивы — слоты: id/parent/rw[i] описывают слот i, а не окно. */
 
 typedef struct {
   int n; /* тайловых окон */
@@ -135,7 +133,7 @@ static void collect(json_object *n, json_object *parent, const char *mk_m,
                     const char *mk_s, const char *mk_p, Tiled *t) {
   int64_t id = jint(n, "id");
   json_object *nodes = jarr(n, "nodes"); /* один лукап на узел */
-  /* три метки — ОДНИМ проходом по marks: три отдельных has_mark дали бы
+  /* три метки — одним проходом по marks: три отдельных has_mark дали бы
      три хеш-лукапа json_object_object_get_ex на узел */
   if (t->master_id == -1 || t->stack_id == -1 || t->partner_id == -1) {
     json_object *marks = jarr(n, "marks");

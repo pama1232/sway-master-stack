@@ -1,7 +1,5 @@
 /* retile.inc — Канонический ретайл и reconcile.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
- * Порядок включения повторяет прежний порядок объявлений в main.c.
  * retile_ws/retile_all и контрольные проходы до сходимости. */
 
 #include "../sms.h"
@@ -99,7 +97,7 @@ static bool retile_empty_ws(int fd, json_object *ws, int64_t wid,
   return true;
 }
 
-/* ЯД «КРАЙНИХ» ДВИЖЕНИЙ (move up на верхнем / move down на нижнем):
+/* Яд «крайних» движений (move up на верхнем / move down на нижнем):
    окно вырвалось на уровень ws, а ws перевернулся в splitv. */
 static bool retile_edge_break(json_object *ws, const Tiled *t, int pi,
                               int64_t moved, const char *mk_s, CmdBatch *b) {
@@ -139,7 +137,7 @@ static bool retile_edge_break(json_object *ws, const Tiled *t, int pi,
   return true;
 }
 
-/* move right ИЗ СТОПКИ НА СОСЕДНИЙ ВЫХОД. */
+/* move right из стопки на соседний выход. */
 static bool retile_output_right(json_object *root, json_object *ws,
                                 int64_t wid, const Tiled *t, int pi,
                                 int64_t moved, CmdBatch *b) {
@@ -175,7 +173,7 @@ static bool retile_output_right(json_object *root, json_object *ws,
   return true;
 }
 
-/* Пачка меняет мастера, но Tiled собран из дерева ДО команд. Хвост
+/* Пачка меняет мастера, но Tiled собран из дерева до команд. Хвост
    retile_finish вешает pre-swap токен на t->id[0]; без переноса слота
    токен уехал бы на прежнего мастера, и отдельный reconcile тратил бы
    раунд на его возврат. В этом окне спавн успел бы свапнуться не с тем
@@ -275,7 +273,7 @@ static bool retile_demote_nested(json_object *ws, Tiled *t, int pi,
   return true;
 }
 
-/* МАСТЕР УШЁЛ В СТОПКУ (сырой move right / drag в стопку):
+/* Мастер ушёл в стопку (сырой move right / drag в стопку):
    возврат к партнёру _p или ротация с первым соседом контейнера. */
 static bool retile_demote_master(json_object *ws, Tiled *t, int pi,
                                  int64_t moved, const char *mk_m,
@@ -339,7 +337,7 @@ static bool retile_demote_master(json_object *ws, Tiled *t, int pi,
   return true;
 }
 
-/* ТОЧНЫЙ ЗУМ (сырой move left из глубины стопки): свап с _m + возврат
+/* Точный зум (сырой move left из глубины стопки): свап с _m + возврат
    бывшего мастера на точный слот зумированного по снимку. */
 static bool retile_exact_zoom(int64_t wid, json_object *ws, Tiled *t,
                               int pi, int64_t moved, const char *mk_m,
@@ -408,7 +406,7 @@ static bool retile_special(json_object *root, json_object *ws, int64_t wid,
   return false;
 }
 
-/* ── ПРЯМОЙ ФЛИП МАСТЕРА ──
+/* Прямой флип мастера
    Перехваченный move up/down на мастере не гоняет нативный move через
    весь стол (Sway успевает разложить его в полноширинные полосы и
    показать промежуточный кадр). Вместо этого меняем мастер и вершину/
@@ -544,7 +542,7 @@ static void retile_direct_flip_apply(Tiled *t, const DirectFlip *p,
   }
 }
 
-/* ФЛИП МАСТЕРА (сырой move up/down на мастере, когда Sway рассыпал
+/* Флип мастера (сырой move up/down на мастере, когда Sway рассыпал
    стопку в плоскость ws или оставил в однослойной обёртке).
    Минимальная коррекция: один move left нового мастера + swap'ы
    порядка внутри уже собранной Sway обёртки. */
@@ -605,7 +603,7 @@ static bool retile_ws_flip(int64_t wid, json_object *ws, Tiled *t,
   }
 
   /* move left вытаскивает нового мастера и сам собирает остальных в
-     splitv-обёртку, СОХРАНЯЯ их порядок из сырого дерева. Дальше
+     splitv-обёртку, сохраняя их порядок из сырого дерева. Дальше
      переставляем окна внутри обёртки через swap: это не move-события
      и не отдельные перелёты окон. */
   int64_t rest[TILED_MAX];
@@ -664,7 +662,7 @@ static void retile_ws_restruct(json_object *ws, const Tiled *t,
 
 /* Якорь вставки для DFS-порядка: первый лист стопки t->id[1], а если
    он лежит в контейнере — последний лист его непрерывного прогона.
-   move container to mark вставляет окно СРАЗУ ЗА меткой, поэтому
+   move container to mark вставляет окно сразу за меткой, поэтому
    якорь-последний добавляет «хвост» после прогона, сохраняя DFS. */
 static int dfs_stack_anchor(const Tiled *t) {
   int first = 1;
@@ -743,11 +741,11 @@ static void retile_build_stack_at(json_object *ws, const Tiled *t, int64_t m,
     if (zr != nullptr)
       zone_w = jint(zr, "width");
   }
-  /* resize обязателен после ЛЮБОЙ структурной пачки: move left/swap
+  /* resize обязателен после любой структурной пачки: move left/swap
      заставляют Sway пересчитать доли split'а уже после снимка, и
      proportions_ok по старому дереву врёт (наблюдали 55% → 52.6%
      после серии move up). Пустой ретайл счётчик не двигает — лишних
-     команд в простое нет. Счётчик проверяем ПОСЛЕ своих move/swap. */
+     команд в простое нет. Счётчик проверяем после своих move/swap. */
   if (escaped || g_struct_sent > struct_before || !proportions_ok(t, zone_w))
     BATCH_APPENDF(b, "[con_id=%" PRId64 "] resize set width %d ppt", m,
                   MASTER_PCT);
@@ -850,7 +848,7 @@ static bool retile_finish(int fd, int64_t wid, json_object *ws, const Tiled *t,
     /*
      * Пачка не влезла в RETILE_BATCH: первая же неудавшаяся команда
      * обрывает накопление, но валидный префикс уже собран. Отправляем
-     * его, чтобы не терять полезную работу, а эхо откатываем ЦЕЛИКОМ —
+     * его, чтобы не терять полезную работу, а эхо откатываем целиком —
      * часть команд потеряна, и снимок по этой пачке недостоверен.
      * true обязателен: он заставляет reconcile повторить обход и
      * довести стол до канона следующими раундами.
@@ -971,7 +969,7 @@ static void retile_unmark_foreign(json_object *n, int64_t wid, CmdBatch *b) {
   return dx > 2 || dy > 2 || dw > 2 || dh > 2;
 }
 
-/* ── Retile: канонический ребилд одного воркспейса. ── */
+/* Retile: канонический ребилд одного воркспейса. */
 
 static bool retile_ws(int fd, json_object *root, json_object *ws,
                       const Act *act) {
@@ -1043,7 +1041,7 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
       retile_special(root, ws, wid, &t, act, pi, mk_m, mk_s, mk_p, &b))
     return retile_finish(fd, wid, ws, &t, &before, act, struct_before, &b);
 
-  /* КАНДИДАТ: зум или новое окно при живой _m в слоте 0. При drag
+  /* Кандидат: зум или новое окно при живой _m в слоте 0. При drag
      порядок задаёт сам бросок: двигать окно в мастер нельзя. */
   int64_t displaced = -1;
   bool zoomed = false;
@@ -1075,10 +1073,10 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
     }
   }
 
-  /* ПОБЕГ ИЗ ПЛЕНА / ФЛИП МАСТЕРА / РЕСТРУКТУРИЗАЦИЯ. */
+  /* Побег из плена / флип мастера / реструктуризация. */
   bool escaped = false;
-  /* Флип — раньше побега: после сырого move down на n=2 окно стопки
-     лежит в однослойной обёртке, и старый побег тратил на неё лишние
+  /* Флип идёт раньше побега: после сырого move down на n=2 окно стопки
+     лежит в однослойной обёртке, и побег тратит на неё лишние
      reconcile-раунды. */
   if (!dfs_order && t.n > 1 && act->moved > 0 &&
       act->moved == t.master_id && !layout_is(ws, "splith") &&

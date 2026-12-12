@@ -1,12 +1,10 @@
 /* ipc.inc — POSIX I/O и кадры Sway IPC.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
- * Порядок включения повторяет прежний порядок объявлений в main.c.
  * Полные циклы read/write, EINTR и упаковка/распаковка i3-ipc. */
 
 #include "../sms.h"
 
-/* ── POSIX I/O: полные циклы, EINTR ── */
+/* POSIX I/O: полные циклы, EINTR */
 
 [[nodiscard]] static bool write_all(int fd, const void *buf, size_t n) {
   const char *p = buf;
@@ -75,7 +73,7 @@
   return true;
 }
 
-/* ── Sway IPC фрейм: "i3-ipc" + u32 len + u32 type, host endian ── */
+/* Sway IPC фрейм: "i3-ipc" + u32 len + u32 type, host endian */
 
 /* Один writev на команду вместо двух write (заголовок + payload):
    на пачке спавна 5–6 команд — минус 5–6 syscall на событие. */
@@ -109,7 +107,7 @@ static bool ipc_drain_oversize(int fd, uint32_t len) {
   return true;
 }
 
-/* NUL-терминированный malloc-буфер; при oversize payload ДРЕНИРУЕТСЯ,
+/* NUL-терминированный malloc-буфер; при oversize payload дренируется,
  * чтобы сокет не рассинхронизировался. out_len — длина payload без NUL. */
 [[nodiscard]] static uint8_t *ipc_recv(int fd, uint32_t *type,
                                        size_t *out_len) {

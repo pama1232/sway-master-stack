@@ -1,12 +1,8 @@
 /* socket.inc — Сокет, подписка и блокировка.
  *
- * Фрагмент единого translation unit: включается из main.c после sms.h.
- * Порядок включения повторяет прежний порядок объявлений в main.c.
  * Подключение к Sway, subscribe_events и flock sms.lock. */
 
 #include "../sms.h"
-
-/* ── Сокет, подписка и блокировка ── */
 
 [[nodiscard]] static int sway_connect(void) {
   const char *path = getenv("SWAYSOCK");
