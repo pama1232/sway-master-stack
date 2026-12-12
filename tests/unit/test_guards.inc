@@ -504,7 +504,7 @@ static void test_spawn_verdicts(void) {
 static void test_control_paths(void) {
   char *sms_old = env_save("SMS_SOCKET");
   char *xdg_old = env_save("XDG_RUNTIME_DIR");
-  char dir[] = "/tmp/opencode/sms-ctl-XXXXXX";
+  char dir[] = "/tmp/sms-ctl-XXXXXX";
   CHECK(mkdtemp(dir) != nullptr);
 
   struct sockaddr_un sa;
@@ -1129,7 +1129,7 @@ static void test_bind_edges(void) {
   CHECK(!bind_self_path(one, sizeof one));
 
   char *sms_old = env_save("SMS_SOCKET");
-  char tdir[] = "/tmp/opencode/sms-bind-XXXXXX";
+  char tdir[] = "/tmp/sms-bind-XXXXXX";
   CHECK(mkdtemp(tdir) != nullptr);
   char sock[256];
   snprintf(sock, sizeof sock, "%s/bind.sock", tdir);
@@ -1216,7 +1216,7 @@ static void test_bind_edges(void) {
 static void test_socket_config(void) {
   char *sway_old = env_save("SWAYSOCK");
   char *i3_old = env_save("I3SOCK");
-  char dir[] = "/tmp/opencode/sms-sway-XXXXXX";
+  char dir[] = "/tmp/sms-sway-XXXXXX";
   CHECK(mkdtemp(dir) != nullptr);
 
   unsetenv("SWAYSOCK");
