@@ -19,7 +19,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
-/* ══════════════ Мини-фреймворк ══════════════ */
+/* Мини-фреймворк */
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -113,7 +113,7 @@ static char *ipc_read_cmd(int fd) {
   return (char *)buf;
 }
 
-/* ══════════════ ws_guard ══════════════ */
+/* ws_guard */
 
 static void test_ws_guard(void) {
   char out[GUARD_MAX];
@@ -162,7 +162,7 @@ static void test_ws_guard(void) {
   CHECK_STR(tiny, "workspace=\"^1$\"");
 }
 
-/* ══════════════ ws_focus_cmd ══════════════ */
+/* ws_focus_cmd */
 
 static void test_ws_focus_cmd(void) {
   char out[WSNAME_MAX + 64];
@@ -202,7 +202,7 @@ static void test_ws_focus_cmd(void) {
   CHECK_STR(exact, "workspace --no-auto-back-and-forth \"1\"");
 }
 
-/* ══════════════ JSON-доступоры ══════════════ */
+/* JSON-доступоры */
 
 static void test_json_helpers(void) {
   json_object *o = json("{\"i\":42,\"big\":9007199254740993,"
@@ -269,7 +269,7 @@ static void test_json_helpers(void) {
   CHECK(!is_floating(nullptr));
 }
 
-/* ══════════════ is_tiled ══════════════ */
+/* is_tiled */
 
 static void test_is_tiled(void) {
   struct {
@@ -302,7 +302,7 @@ static void test_is_tiled(void) {
   }
 }
 
-/* ══════════════ collect / idx_of ══════════════ */
+/* collect / idx_of */
 
 static const char *TREE_FIXTURE =
     "{"
@@ -395,7 +395,7 @@ static void test_collect(void) {
   json_object_put(big);
 }
 
-/* ══════════════ proportions_ok ══════════════ */
+/* proportions_ok */
 
 static void test_proportions(void) {
   Tiled t = empty_tiled();
@@ -450,7 +450,7 @@ static void test_proportions(void) {
   MASTER_PCT = 55;
 }
 
-/* ══════════════ master_out_of_slot (watchdog свапа) ══════════════ */
+/* master_out_of_slot (watchdog свапа) */
 
 static void test_master_out_of_slot(void) {
   json_object *ws = json(TREE_FIXTURE);
@@ -491,7 +491,7 @@ static void test_master_out_of_slot(void) {
   CHECK(!master_out_of_slot(&one)); /* метка на не-слоте — не спорим */
 }
 
-/* ══════════════ structure_drift (расширенный watchdog) ══════════════ */
+/* structure_drift (расширенный watchdog) */
 
 static void test_structure_drift(void) {
   json_object *ws = json(TREE_FIXTURE);
@@ -727,7 +727,7 @@ static void test_watchdog_moved_out(void) {
   json_object_put(root);
 }
 
-/* ══════════════ лечение обёртки вокруг стопки ══════════════ */
+/* лечение обёртки вокруг стопки */
 
 static void test_stack_wrapper_heal(void) {
   reset_runtime();
@@ -770,7 +770,7 @@ static void test_stack_wrapper_heal(void) {
   close(sv[1]);
 }
 
-/* ══════════════ dead_master_ws ══════════════ */
+/* dead_master_ws */
 
 static void test_dead_master_ws(void) {
   reset_snapshots();
@@ -818,7 +818,7 @@ static void test_dead_master_ws(void) {
   json_object_put(c);
 }
 
-/* ══════════════ Снимки столов ══════════════ */
+/* Снимки столов */
 
 static void test_snapshots(void) {
   reset_snapshots();
@@ -878,7 +878,7 @@ static void test_snapshots(void) {
   CHECK(snap_get(4) == nullptr);
 
   /* LRU: snap_get обновляет tick, поэтому вытесняется самый давний
-     по ЧТЕНИЮ, а не по записи */
+     по чтению, а не по записи */
   reset_snapshots();
   for (int i = 1; i <= WS_SNAP; i++)
     snap_store(i, "x", 1, 100 + i, nullptr, 0);
@@ -994,7 +994,7 @@ static void test_snapshots(void) {
   json_object_put(lw);
 }
 
-/* ══════════════ pre-swap: новичок уже в слоте мастера ══════════════ */
+/* pre-swap: новичок уже в слоте мастера */
 
 static void test_snap_matches_preswapped(void) {
   reset_snapshots();
@@ -1091,7 +1091,7 @@ static void test_snap_matches_preswapped(void) {
   json_object_put(rev);
 }
 
-/* ══════════════ Слепое закрытие окна стопки ══════════════ */
+/* Слепое закрытие окна стопки */
 
 static void test_close_fast(void) {
   reset_snapshots();
@@ -1144,7 +1144,7 @@ static void test_close_fast(void) {
   CHECK(!close_fast(-1, -1));
 }
 
-/* ══════════════ Кэш эха ══════════════ */
+/* Кэш эха */
 
 static void test_echo(void) {
   reset_echo();
@@ -1172,7 +1172,7 @@ static void test_echo(void) {
   CHECK(echo_consume(12));
   CHECK(echo_n == 0);
 
-  /* протухшая явная запись на окне ПОД ФОКУСОМ — уже не наше эхо:
+  /* протухшая явная запись на окне под фокусом — уже не наше эхо:
      move идёт по фокусу, а запись от прошлой пачки могла пережить
      своё событие (дубль/команда, которую Sway не отработал) и
      дождаться жеста юзера через сотни мс.
@@ -1184,7 +1184,7 @@ static void test_echo(void) {
   CHECK(!echo_consume(21));
   CHECK(echo_n == 0);
 
-  /* та же протухшая запись на НЕфокусном окне — обычное эхо: глотаем,
+  /* та же протухшая запись на нефокусном окне — обычное эхо: глотаем,
      жест юзера по нему не пройдёт (move действует по фокусу) */
   reset_echo();
   g_focus_win = 22;
@@ -1267,7 +1267,7 @@ static void test_echo(void) {
   CHECK(g_echo[ECHO_MAX - 1].id == 1000 + ECHO_MAX - 1);
 }
 
-/* ══════════════ cmd_append / cmd_struct / cmd_move ══════════════ */
+/* cmd_append / cmd_struct / cmd_move */
 
 static void test_cmd_builders(void) {
   reset_runtime();
@@ -1351,7 +1351,7 @@ static void test_cmd_builders(void) {
   CHECK(g_struct_sent == 0);
 }
 
-/* ══════════════ parse_json_exact ══════════════ */
+/* parse_json_exact */
 
 static void test_parse_json_exact(void) {
   const char *text = "{\"a\":1}";
@@ -1387,7 +1387,7 @@ static void test_parse_json_exact(void) {
     json_object_put(o);
 }
 
-/* ══════════════ output_right_of ══════════════ */
+/* output_right_of */
 
 static void test_output_right_of(void) {
   json_object *root = json(
@@ -1487,7 +1487,7 @@ static void test_output_right_of(void) {
   json_object_put(wsl3);
 }
 
-/* ══════════════ is_marked_daemon ══════════════ */
+/* is_marked_daemon */
 
 static void test_is_marked_daemon(void) {
   struct {
@@ -1520,7 +1520,7 @@ static void test_is_marked_daemon(void) {
   CHECK(!is_marked_daemon(nullptr));
 }
 
-/* ══════════════ find_focused ══════════════ */
+/* find_focused */
 
 static void test_find_focused(void) {
   json_object *ws_out = nullptr;
@@ -1583,7 +1583,7 @@ static void test_find_focused(void) {
   json_object_put(tree);
 }
 
-/* ══════════════ workspace-события ══════════════ */
+/* workspace-события */
 
 static void test_handle_ws_event(void) {
   reset_runtime();
@@ -1623,7 +1623,7 @@ static void test_handle_ws_event(void) {
   CHECK(g_focus_ws == 5 && g_focus_win == 77);
 }
 
-/* ══════════════ IPC-фрейминг ══════════════ */
+/* IPC-фрейминг */
 
 static void test_ipc(void) {
   int sv[2] = {-1, -1};
@@ -1683,7 +1683,7 @@ static void test_ipc(void) {
   close(sv[1]);
 }
 
-/* ══════════════ кэш сырого дерева watchdog ══════════════ */
+/* кэш сырого дерева watchdog */
 
 static void test_watchdog_cache(void) {
   int sv[2] = {-1, -1};
@@ -1799,7 +1799,7 @@ static void test_posix_io(void) {
   close(sv[1]);
 }
 
-/* ══════════════ now_ms ══════════════ */
+/* now_ms */
 
 static void test_now_ms(void) {
   int64_t a = now_ms();
@@ -1870,7 +1870,7 @@ static void test_grab_lock_retry(void) {
     (void)unsetenv("XDG_RUNTIME_DIR");
 }
 
-/* ══════════════ слепая пачка спавна ══════════════ */
+/* слепая пачка спавна */
 
 static void check_spawn_fast_case(const char *label, int n, int64_t partner,
                                   int64_t stack0, int64_t stack1,
@@ -1910,7 +1910,7 @@ static void test_spawn_build_fast(void) {
       "[con_id=10 1] mark --add _s4; "
       "[con_id=50 1] resize set width 55 ppt");
 
-  /* n == 1: 2 -> 3. Мастер метится _s ДО split, затем единственное
+  /* n == 1: 2 -> 3. Мастер метится _s до split, затем единственное
      окно стопки переезжает под него. */
   check_spawn_fast_case(
       "n=1", 1, 30, 20, 0,
@@ -1942,7 +1942,7 @@ static void test_spawn_build_fast(void) {
       "[con_id=10 1] mark --add _s4");
 }
 
-/* ══════════════ DFS-порядок при drag и чистка чужих меток ══════════════ */
+/* DFS-порядок при drag и чистка чужих меток */
 
 static void test_dfs_stack_anchor(void) {
   json_object *ws = json("{\"id\":4,\"type\":\"workspace\",\"nodes\":[]}");
@@ -2037,7 +2037,7 @@ static void test_retile_unmark_foreign(void) {
   json_object_put(ws);
 }
 
-/* ══════════════ гонка fullscreen при спавне ══════════════ */
+/* гонка fullscreen при спавне */
 
 static void test_spawn_fs_race(void) {
   reset_runtime();
@@ -2099,7 +2099,7 @@ static void test_spawn_fs_race(void) {
   CHECK(spawn_fs_candidate(100 + RECENT_SPAWN_MAX + 1, 1000));
 }
 
-/* ══════════════ закрытие fullscreen ══════════════ */
+/* закрытие fullscreen */
 
 static void test_close_fs_flushes_promote(void) {
   reset_runtime();
@@ -2131,7 +2131,7 @@ static void test_close_fs_flushes_promote(void) {
   CHECK(g_promote_n == 1);
 }
 
-/* ══════════════ переполнение пачки ретайла (B2) ══════════════ */
+/* переполнение пачки ретайла (B2) */
 
 static void test_retile_batch_overflow(void) {
   reset_runtime();
@@ -2185,7 +2185,7 @@ static void test_retile_batch_overflow(void) {
   close(sv[1]);
 }
 
-/* ══════════════ сверка перед send: метка уже уплыла (B4) ══════════════ */
+/* сверка перед send: метка уже уплыла (B4) */
 
 static void test_retile_presend_cancel(void) {
   reset_runtime();
@@ -2253,7 +2253,7 @@ static void test_retile_presend_cancel(void) {
   close(sv[1]);
 }
 
-/* ══════════════ снимок не помнит снятый _p (B3) ══════════════ */
+/* снимок не помнит снятый _p (B3) */
 
 static void test_retile_partner_snapshot(void) {
   reset_runtime();
@@ -2296,7 +2296,7 @@ static void test_retile_partner_snapshot(void) {
   close(sv[1]);
 }
 
-/* ══════════════ точный зум не шлёт лишний unmark (M2) ══════════════ */
+/* точный зум не шлёт лишний unmark (M2) */
 
 static void test_exact_zoom_no_unmark(void) {
   reset_runtime();
@@ -2339,7 +2339,7 @@ static void test_exact_zoom_no_unmark(void) {
   json_object_put(sc);
 }
 
-/* ══════════════ возврат мастера: соседний слот без swap ══════════════ */
+/* возврат мастера: соседний слот без swap */
 
 static void test_retile_demote_return_noswap(void) {
   reset_runtime();
@@ -2414,7 +2414,7 @@ static void test_retile_demote_return_noswap(void) {
   json_object_put(gap);
 }
 
-/* ══════════════ флип видит однослойную обёртку (n=2 move up) ══════════════ */
+/* флип видит однослойную обёртку (n=2 move up) */
 
 static void test_flip_tiles_on_ws(void) {
   /* Плоский канон: оба окна — прямые дети стола. */
@@ -2486,7 +2486,7 @@ static void test_flip_tiles_on_ws(void) {
   json_object_put(nested);
 }
 
-/* ══════════════ флип: один move + swap вместо серии move ══════════════ */
+/* флип: один move + swap вместо серии move */
 
 static void test_flip_batch_minimal(void) {
   reset_runtime();
@@ -2626,7 +2626,7 @@ static void test_flip_batch_minimal(void) {
   json_object_put(n2down);
 }
 
-/* ══════════════ прямой флип мастера ══════════════ */
+/* прямой флип мастера */
 
 static void test_direct_flip_plan(void) {
   reset_runtime();
@@ -2799,7 +2799,7 @@ static void test_direct_flip_plan(void) {
   json_object_put(flat);
 }
 
-/* ══════════════ мастер на правый выход ══════════════ */
+/* мастер на правый выход */
 
 static json_object *make_root_with_ws(const char *ws_json, bool second_out) {
   char buf[4096];
@@ -2913,7 +2913,7 @@ static void test_master_right_plan(void) {
   json_object_put(root);
 }
 
-/* ══════════════ разбор биндов и перехват ══════════════ */
+/* разбор биндов и перехват */
 
 static void test_bind_plans(void) {
   BindPlan p;
@@ -3033,7 +3033,7 @@ static void test_bind_plans(void) {
   CHECK(!bind_key_safe("Mod4+Shift Up"));
 }
 
-/* ══════════════ разбор move-запроса control-сокета ══════════════ */
+/* разбор move-запроса control-сокета */
 
 static void test_control_parse_move(void) {
   CHECK(control_parse_move("move up") == CONTROL_MOVE_UP);
@@ -3050,7 +3050,7 @@ static void test_control_parse_move(void) {
   CHECK(control_parse_move("left") == CONTROL_MOVE_NONE);
 }
 
-/* ══════════════ разбор меток демона ══════════════ */
+/* разбор меток демона */
 
 static void test_ps_rule_guard(void) {
   memset(g_ps, 0, sizeof g_ps);
@@ -3390,7 +3390,11 @@ static void test_parse_daemon_mark(void) {
   CHECK(parse_daemon_mark("_m5", nullptr, nullptr));
 }
 
-/* ══════════════ main ══════════════ */
+/* граничные и отказные пути */
+
+#include "test_guards.inc"
+
+/* main */
 
 int main(void) {
   test_ws_guard();
@@ -3443,6 +3447,17 @@ int main(void) {
   test_posix_io();
   test_now_ms();
   test_grab_lock_retry();
+  test_state_queues();
+  test_event_verdicts();
+  test_spawn_verdicts();
+  test_ps_boot_sync();
+  test_retile_small();
+  test_bind_edges();
+  test_control_paths();
+  test_control_moves();
+  test_control_failure();
+  test_socket_config();
+  test_ipc_resync();
 
   printf("unit: %d проверок, %d провалов\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

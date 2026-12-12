@@ -1,7 +1,7 @@
 # b_lundef=false: --no-undefined конфликтует с ASan-рантаймом Clang;
 # для исполняемых файлов неопределённые символы и так ошибка линковки.
 project('sway-mstack', 'c',
-  version: '2.3.0',
+  version: '2.4.0',
   meson_version: '>=1.3.0',
   default_options: [
     'c_std=c2x',

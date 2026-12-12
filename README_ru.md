@@ -1,7 +1,7 @@
 # sway-mstack
 
 [![CI](https://github.com/pama1232/sway-master-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/pama1232/sway-master-stack/actions/workflows/ci.yml)
-[![Релиз](https://img.shields.io/badge/release-2.3.0-blue.svg)](https://github.com/pama1232/sway-master-stack/releases/tag/v2.3.0)
+[![Релиз](https://img.shields.io/badge/release-2.4.0-blue.svg)](https://github.com/pama1232/sway-master-stack/releases/tag/v2.4.0)
 [![Платформа](https://img.shields.io/badge/Sway%20%7C%20SwayFX-orange.svg)](https://swaywm.org/)
 [![Лицензия](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 

@@ -9,7 +9,7 @@ harness is in [tests/README.md](tests/README.md).
 - [README](README.md)
 - [Architecture](ARCHITECTURE_en.md)
 
-Status: applies to version **2.3.0**.
+Status: applies to version **2.4.0**.
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT** and
 **MAY** are used as in RFC 2119. Requirement identifiers such as
@@ -532,7 +532,7 @@ the E2E suite. The current baseline is:
 
 | Suite | Count |
 | --- | --- |
-| Unit checks | 802 |
+| Unit checks | 1210 |
 | E2E scenarios | 33 |
 | E2E checks | 414 |
 
@@ -541,16 +541,16 @@ the E2E suite. The current baseline is:
 | Area | Requirements | Unit | E2E |
 | --- | --- | --- | --- |
 | Marks and guards | `MARK-*`, `LIMIT-1` | `test_parse_daemon_mark`, `test_ws_guard`, `test_ws_focus_cmd`, `test_parse_ps_mark_strict` | `long_names` |
-| Layout and proportions | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
-| Spawn and close | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
+| Layout and proportions | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot`, `test_retile_small` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
+| Spawn and close | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_spawn_verdicts`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
 | Direct moves | `MOVE-*` | `test_direct_flip_plan`, `test_master_right_plan`, `test_control_parse_move`, `test_bind_plans` | `zoom`, `left_direct`, `edge_moves`, `stack_moves`, `n2_edges`, `master_right_rotates`, `master_right_swap`, `master_right_stale_p`, `n2_swap` |
 | Drag | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_master_empty_output` |
 | Watchdog | `WD-*` | `test_watchdog_defer`, `test_watchdog_moved_out`, `test_watchdog_cache`, `test_stack_wrapper_heal` | `watchdog_lone_master`, `move_jitter` |
-| Fullscreen | `FS-*` | `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
+| Fullscreen | `FS-*` | `test_state_queues`, `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
 | Multi-output | `DRAG-5`, `MOVE-*` | `test_output_right_of` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn` |
-| Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
-| Bind interception | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
-| IPC and limits | `LIMIT-*` | `test_ipc`, `test_posix_io`, `test_retile_batch_overflow`, `test_watchdog_cache` | `close_fast`, `long_names` |
+| Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_boot_sync`, `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
+| Bind interception | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_bind_edges`, `test_control_paths`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
+| IPC and limits | `LIMIT-*` | `test_ipc`, `test_ipc_resync`, `test_socket_config`, `test_posix_io`, `test_retile_batch_overflow`, `test_watchdog_cache` | `close_fast`, `long_names` |
 
 `CONF-3` CI runs the same suites in Release and Debug (ASan/UBSan) on
 Sway 1.9. A behavior change MUST keep this specification, the unit tests

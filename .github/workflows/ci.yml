@@ -31,6 +31,7 @@ jobs:
       CC: clang
       # A little longer than local: GitHub runners can be slow.
       E2E_SETTLE: "0.6"
+      E2E_REQUIRE_ALL: "1"
       ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
       UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
 
@@ -44,7 +45,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build pkg-config libjson-c-dev \
             sway foot jq fonts-dejavu-core wget ca-certificates gnupg \
-            wlrctl
+            wlrctl wtype
           # Ubuntu's clang 18 lacks C23 constexpr; install a recent LLVM.
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
             | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null

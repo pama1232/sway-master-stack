@@ -9,7 +9,7 @@
 - [README](README_ru.md)
 - [Архитектура](ARCHITECTURE_ru.md)
 
-Статус: относится к версии **2.3.0**.
+Статус: относится к версии **2.4.0**.
 
 Ключевые слова **ДОЛЖЕН**, **НЕ ДОЛЖЕН**, **СЛЕДУЕТ**, **НЕ СЛЕДУЕТ** и
 **МОЖЕТ** используются как в RFC 2119. Идентификаторы требований вроде
@@ -411,7 +411,7 @@ swap или структурный retile этого воркспейса. Он 
 это избегает гонки с `window::new` на свежем воркспейсе.
 
 `WD-8` Неудачное лечение ДОЛЖНО сбрасывать кэш сырого дерева, чтобы
-следующий тик повторил попытку. Успешное лечение ТОЖЕ ДОЛЖНО сбрасывать
+следующий тик повторил попытку. Успешное лечение тоже ДОЛЖНО сбрасывать
 его, чтобы следующий тик увидел результат.
 
 `WD-9` Watchdog НЕ ДОЛЖЕН воевать с fullscreen-окном. Воркспейс с
@@ -543,7 +543,7 @@ watchdog из `DRAG-4`.
 
 | Набор | Количество |
 | --- | --- |
-| Unit-проверки | 802 |
+| Unit-проверки | 1210 |
 | E2E-сценарии | 33 |
 | E2E-проверки | 414 |
 
@@ -552,16 +552,16 @@ watchdog из `DRAG-4`.
 | Область | Требования | Unit | E2E |
 | --- | --- | --- | --- |
 | Метки и гварды | `MARK-*`, `LIMIT-1` | `test_parse_daemon_mark`, `test_ws_guard`, `test_ws_focus_cmd`, `test_parse_ps_mark_strict` | `long_names` |
-| Раскладка и пропорции | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
-| Появление и закрытие | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
+| Раскладка и пропорции | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot`, `test_retile_small` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
+| Появление и закрытие | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_spawn_verdicts`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
 | Прямые перемещения | `MOVE-*` | `test_direct_flip_plan`, `test_master_right_plan`, `test_control_parse_move`, `test_bind_plans` | `zoom`, `left_direct`, `edge_moves`, `stack_moves`, `n2_edges`, `master_right_rotates`, `master_right_swap`, `master_right_stale_p`, `n2_swap` |
 | Перетаскивание | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_master_empty_output` |
 | Watchdog | `WD-*` | `test_watchdog_defer`, `test_watchdog_moved_out`, `test_watchdog_cache`, `test_stack_wrapper_heal` | `watchdog_lone_master`, `move_jitter` |
-| Fullscreen | `FS-*` | `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
+| Fullscreen | `FS-*` | `test_state_queues`, `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
 | Несколько выходов | `DRAG-5`, `MOVE-*` | `test_output_right_of` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn` |
-| Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
-| Перехват биндов | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
-| IPC и лимиты | `LIMIT-*` | `test_ipc`, `test_posix_io`, `test_retile_batch_overflow`, `test_watchdog_cache` | `close_fast`, `long_names` |
+| Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_boot_sync`, `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
+| Перехват биндов | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_bind_edges`, `test_control_paths`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
+| IPC и лимиты | `LIMIT-*` | `test_ipc`, `test_ipc_resync`, `test_socket_config`, `test_posix_io`, `test_retile_batch_overflow`, `test_watchdog_cache` | `close_fast`, `long_names` |
 
 `CONF-3` CI гоняет те же наборы в Release и Debug (ASan/UBSan) на Sway
 1.9. Изменение поведения ДОЛЖНО сохранять согласованность этой

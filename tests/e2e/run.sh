@@ -10,9 +10,10 @@
 #   tests/e2e/run.sh --skip-multi         # без второго выхода
 #   tests/e2e/run.sh --binary build-debug/sway-mstack
 #   E2E_FILTER=zoom tests/e2e/run.sh      # только сценарии с подстрокой
+#   E2E_REQUIRE_ALL=1 tests/e2e/run.sh    # пропуск сценария — провал
 #
 # Требования: sway, swaymsg, foot, jq, собранный демон.
-# Для сценария drag_center нужен ещё wlrctl (virtual pointer).
+# Для drag-сценариев нужен ещё wlrctl, для перехвата биндов — wtype.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,6 +35,7 @@ usage() {
   E2E_FILTER          подстрока имени сценария (например, zoom)
   E2E_KEEP=1          то же, что --keep
   E2E_SKIP_MULTI=1    то же, что --skip-multi
+  E2E_REQUIRE_ALL=1   пропущенный сценарий считается провалом
   E2E_SETTLE          пауза после действий, сек (по умолчанию 0.45)
 EOF
 }
@@ -1928,6 +1930,26 @@ t_master_right_stale_p() {
 
 E2E_RUN=0
 E2E_SKIPPED=0
+E2E_FILTERED=0
+
+skip_cases() {
+  local why=$1
+  shift
+  local name
+  for name in "$@"; do
+    if [ -n "${E2E_FILTER:-}" ]; then
+      case $name in
+        *"$E2E_FILTER"*) ;;
+        *)
+          E2E_FILTERED=$((E2E_FILTERED + 1))
+          continue
+          ;;
+      esac
+    fi
+    E2E_SKIPPED=$((E2E_SKIPPED + 1))
+    e2e_info "E2E: $name пропущен ($why)"
+  done
+}
 
 run_case() {
   local name=$1 fn=$2
@@ -1935,7 +1957,7 @@ run_case() {
     case $name in
       *"$E2E_FILTER"*) ;;
       *)
-        E2E_SKIPPED=$((E2E_SKIPPED + 1))
+        E2E_FILTERED=$((E2E_FILTERED + 1))
         return 0
         ;;
     esac
@@ -1966,7 +1988,8 @@ default_floating_border normal'
   run_case drag_master_empty_output t_drag_master_empty_output
   E2E_SWAY_EXTRA=
 else
-  e2e_info "E2E: drag_center пропущен (нет wlrctl)"
+  skip_cases "нет wlrctl" drag_center drag_edges drag_output_spawn \
+    drag_master_empty_output
 fi
 run_case zoom t_zoom
 run_case n2_swap t_n2_swap
@@ -1992,7 +2015,7 @@ bindsym $mod+Shift+Down move down'
   run_case bind_intercept t_bind_intercept
   E2E_SWAY_EXTRA=
 else
-  e2e_info "E2E: bind_intercept пропущен (нет wtype)"
+  skip_cases "нет wtype" bind_intercept
 fi
 if command -v wtype >/dev/null 2>&1; then
   E2E_SWAY_EXTRA='set $mod Mod4
@@ -2001,7 +2024,7 @@ bindsym $mod+Shift+Down move down'
   run_case proportion_direct t_proportion_direct
   E2E_SWAY_EXTRA=
 else
-  e2e_info "E2E: proportion_direct пропущен (нет wtype)"
+  skip_cases "нет wtype" proportion_direct
 fi
 if command -v wtype >/dev/null 2>&1; then
   E2E_SWAY_EXTRA='set $mod Mod4
@@ -2010,7 +2033,7 @@ bindsym $mod+Shift+Right move right'
   run_case master_right_stale_p t_master_right_stale_p
   E2E_SWAY_EXTRA=
 else
-  e2e_info "E2E: master_right_swap пропущен (нет wtype)"
+  skip_cases "нет wtype" master_right_swap master_right_stale_p
 fi
 if [ "$E2E_SKIP_MULTI" != 1 ]; then
   run_case move_empty_spawn t_move_empty_spawn
@@ -2020,7 +2043,7 @@ bindsym $mod+Shift+Right move right'
     run_case master_output_right t_master_output_right
     E2E_SWAY_EXTRA=
   else
-    e2e_info "E2E: master_output_right пропущен (нет wtype)"
+    skip_cases "нет wtype" master_output_right
   fi
   if command -v wtype >/dev/null 2>&1; then
     E2E_SWAY_EXTRA='set $mod Mod4
@@ -2028,14 +2051,14 @@ bindsym $mod+Shift+Left move left'
     run_case bind_left_output t_bind_left_output
     E2E_SWAY_EXTRA=
   else
-    e2e_info "E2E: bind_left_output пропущен (нет wtype)"
+    skip_cases "нет wtype" bind_left_output
   fi
 else
-  e2e_info "E2E: master_output_right пропущен (E2E_SKIP_MULTI=1)"
-  e2e_info "E2E: bind_left_output пропущен (E2E_SKIP_MULTI=1)"
+  skip_cases "E2E_SKIP_MULTI=1" move_empty_spawn master_output_right \
+    bind_left_output
 fi
 if [ "$E2E_SKIP_MULTI" = 1 ]; then
-  e2e_info "E2E: multi_output пропущен (E2E_SKIP_MULTI=1)"
+  skip_cases "E2E_SKIP_MULTI=1" multi_output_single_step multi_output
 else
   run_case multi_output_single_step t_multi_output_single_step
   run_case multi_output t_multi_output
@@ -2047,5 +2070,13 @@ if [ "$E2E_RUN" -eq 0 ]; then
 fi
 
 e2e_info ""
-e2e_info "E2E: сценариев $E2E_RUN, пропущено $E2E_SKIPPED"
+if [ -n "${E2E_FILTER:-}" ]; then
+  e2e_info "E2E: сценариев $E2E_RUN, вне фильтра $E2E_FILTERED," \
+    "пропущено $E2E_SKIPPED"
+else
+  e2e_info "E2E: сценариев $E2E_RUN, пропущено $E2E_SKIPPED"
+fi
+if [ "${E2E_REQUIRE_ALL:-0}" = 1 ] && [ "$E2E_SKIPPED" -gt 0 ]; then
+  e2e_fail "E2E: пропущено $E2E_SKIPPED сценариев (E2E_REQUIRE_ALL=1)"
+fi
 e2e_summary

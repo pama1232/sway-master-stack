@@ -1,6 +1,6 @@
 # Тесты sway-mstack
 
-Сейчас в репозитории 802 unit-проверки, 33 E2E-сценария (414 проверок),
+Сейчас в репозитории 1210 unit-проверок, 33 E2E-сценария (414 проверок),
 fuzz-раскладка и воспроизводимый бенчмарк. Нормативное поведение описано
 в [SPEC_ru.md](../SPEC_ru.md).
 
@@ -105,10 +105,24 @@ tests/run-all.sh --keep       # сохранить логи после успе�
 - разбор меток демона (`parse_daemon_mark`): `_m007`/`_m00` и
   переполнение `int64` отвергаются;
 - `output_right_of`, `is_marked_daemon`, `find_focused`;
-- обработка `window::focus` и `workspace::focus`;
-- IPC-фрейминг и POSIX I/O на `socketpair`;
+- обработка `window::focus` и `workspace::focus`; вердикты
+  `event_verdict`/`pend_verdict`/`spawn_verdict` и переполнение очереди
+  подглядываний;
+- очереди fullscreen/promote и LRU-снимки: дубли, границы, вытеснение,
+  `snap_peek` без сдвига LRU;
+- IPC-фрейминг и POSIX I/O на `socketpair`: короткий заголовок и
+  payload, oversize-дренаж и чтение следующего кадра после него;
+- pre-swap: `ps_boot`, `ps_boot_unmark`, `ps_sync_tree`, владение
+  токеном и состояние держателя;
+- control-сокет: безопасные пути, `listen`, stale/live сокеты,
+  `control_focus`, прямые `move up/down/left/right` (флип мастера, край
+  и внутренний сдвиг стопки, зум, возврат по `_p`, переброс на правый
+  выход) и отказ Sway;
+  ошибки `sway_connect`, `subscribe_events`, `get_config_text`;
+- ретил: пустой стол, крайнее движение, выход вправо;
 - разбор runtime-биндов (`bind_plan_parse`, last-wins, `bind_move_dir`,
-  сборка apply/restore-команд) и план прямого флипа мастера;
+  `bind_expand_key`, границы таблиц, сборка apply/restore-команд) и
+  план прямого флипа мастера;
 - общий предикат канона (`retile_canonical`) для n=2 и n≥3, плоского и
   неканонического стола;
 - план «мастер вправо»: канонический мастер без `_p` →
@@ -179,6 +193,7 @@ tests/e2e/run.sh --keep               # сохранить логи и workdir
 tests/e2e/run.sh --skip-multi         # без второго выхода
 tests/e2e/run.sh --binary build-debug/sway-mstack
 E2E_FILTER=zoom tests/e2e/run.sh      # только подходящие сценарии
+E2E_REQUIRE_ALL=1 tests/e2e/run.sh    # пропуск сценария — провал
 ```
 
 Сценарии:
@@ -230,6 +245,7 @@ E2E_FILTER=zoom tests/e2e/run.sh      # только подходящие сце
 | `E2E_KEEP` | `0` | не удалять workdir |
 | `E2E_SKIP_MULTI` | `0` | пропустить `move_empty_spawn`, `master_output_right`, `bind_left_output`, `multi_output_single_step` и `multi_output` |
 | `E2E_FILTER` | пусто | подстрока имени сценария |
+| `E2E_REQUIRE_ALL` | `0` | `1` — пропущенный сценарий считается провалом (CI) |
 | `E2E_SWAY_ANIM` | пусто | дополнительные строки конфига Sway (например, `animation_duration_ms 200`) для лабораторий первого кадра |
 
 ### Если сценарий упал
