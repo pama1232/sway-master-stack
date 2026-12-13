@@ -49,7 +49,8 @@ give you dwm-style zoom. The daemon runs as a normal Sway client, talks over
 - Mouse drag keeps the layout. Drop on the left edge of the master to promote;
   drop to the right of the master to join the top of the stack; drop on a stack
   edge to reorder; drop onto another stack window to swap places. On another
-  output the drop zone decides too: the stack side keeps that output's master.
+  output the drop zone decides too: the stack side keeps that output's master
+  and focus moves with the window.
 - Standard bindings are intercepted at runtime: the daemon reads `GET_CONFIG`,
   temporarily replaces only the effective top-level `move up`/`move down`/
   `move right`/`move left` binds, and restores them on exit. Your config is

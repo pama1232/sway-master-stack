@@ -824,6 +824,7 @@ static void test_retile_cross_output_drag_left(void) {
     CHECK(strstr(cmd, "[con_id=11] mark --add _m4") != nullptr);
     CHECK(strstr(cmd, "[con_id=10] swap container with mark _s4") != nullptr);
     CHECK(strstr(cmd, "[con_id=11] swap container with mark _m4") == nullptr);
+    CHECK(strstr(cmd, "[con_id=11] focus") != nullptr);
     free(cmd);
   }
 

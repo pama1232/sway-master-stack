@@ -547,7 +547,7 @@ the E2E suite. The current baseline is:
 
 | Suite | Count |
 | --- | --- |
-| Unit checks | 1221 |
+| Unit checks | 1222 |
 | E2E scenarios | 34 |
 | E2E checks | 424 |
 

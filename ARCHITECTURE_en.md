@@ -598,7 +598,7 @@ plus AddressSanitizer and UndefinedBehaviorSanitizer.
 
 `tests/unit/test_main.c` includes `src/main.c` directly with
 `#define main sms_main`. This makes static functions testable without
-extracting them into a separate library. There are 1221 checks now.
+extracting them into a separate library. There are 1222 checks now.
 Covered: name escaping, JSON accessors, tile collection, proportions,
 snapshots, echo cache, command building, IPC framing, POSIX I/O, focus
 lookup, event handling, the master invariant used by the center-swap

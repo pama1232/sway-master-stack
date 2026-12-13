@@ -839,6 +839,12 @@ static bool retile_finish(int fd, int64_t wid, json_object *ws, const Tiled *t,
       token_added = ps_append_master_token(b, wid, t->id[0], guard);
   }
 
+  /* Бросок мышью — тоже фокус за окном. Sway 1.9 при переносе на другой
+     выход оставляет фокус на прежнем столе; команда focus в конце пачки
+     возвращает его брошенному окну, не меняя раскладку. */
+  if (act->dfs_order && act->moved > 0 && idx_of(t, act->moved) >= 0)
+    BATCH_APPENDF(b, "[con_id=%" PRId64 "] focus", act->moved);
+
   if (!b->ok) {
     if (b->off == 0) {
       batch_abort(b);
