@@ -770,6 +770,68 @@ static void test_stack_wrapper_heal(void) {
   close(sv[1]);
 }
 
+/* Кросс-выходной бросок на левый край: Sway ставит брошенное окно
+   первым, а прежний мастер остаётся ниже по DFS. Ретил обязан вернуть
+   прежнего мастера наверх стопки — как при обычном drag left. */
+static void test_retile_cross_output_drag_left(void) {
+  reset_runtime();
+  int sv[2] = {-1, -1};
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  if (sv[0] < 0)
+    return;
+
+  const char *tree =
+      "{\"id\":4,\"type\":\"workspace\",\"name\":\"1\",\"layout\":\"splith\","
+      "\"rect\":{\"x\":1280,\"y\":0,\"width\":1280,\"height\":720},"
+      "\"nodes\":["
+      "{\"id\":11,\"type\":\"con\",\"app_id\":\"moved\",\"layout\":\"none\","
+      "\"rect\":{\"x\":1280,\"y\":0,\"width\":704,\"height\":720},"
+      "\"marks\":[],\"nodes\":[]},"
+      "{\"id\":10,\"type\":\"con\",\"app_id\":\"old\",\"layout\":\"none\","
+      "\"rect\":{\"x\":1984,\"y\":0,\"width\":576,\"height\":240},"
+      "\"marks\":[\"_m4\"],\"nodes\":[]},"
+      "{\"id\":20,\"type\":\"con\",\"app_id\":\"s1\",\"layout\":\"none\","
+      "\"rect\":{\"x\":1984,\"y\":240,\"width\":576,\"height\":240},"
+      "\"marks\":[\"_s4\"],\"nodes\":[]},"
+      "{\"id\":30,\"type\":\"con\",\"app_id\":\"s2\",\"layout\":\"none\","
+      "\"rect\":{\"x\":1984,\"y\":480,\"width\":576,\"height\":240},"
+      "\"marks\":[],\"nodes\":[]}]}";
+  json_object *ws = json(tree);
+  CHECK(ws != nullptr);
+  if (ws == nullptr) {
+    close(sv[0]);
+    close(sv[1]);
+    return;
+  }
+
+  /* Сначала ответ на сверку дерева (пачка адресует _s), затем reply. */
+  CHECK(ipc_send(sv[1], GET_TREE, tree, strlen(tree)));
+  CHECK(ipc_preload_ok(sv[1]));
+
+  Act act = ACT_NONE;
+  act.moved = 11;
+  act.dfs_order = true;
+  CHECK(retile_ws(sv[0], ws, ws, &act));
+
+  uint32_t type = 0;
+  size_t len = 0;
+  uint8_t *req = ipc_recv(sv[1], &type, &len);
+  CHECK(req != nullptr && type == GET_TREE);
+  free(req);
+  char *cmd = ipc_read_cmd(sv[1]);
+  CHECK(cmd != nullptr);
+  if (cmd != nullptr) {
+    CHECK(strstr(cmd, "[con_id=11] mark --add _m4") != nullptr);
+    CHECK(strstr(cmd, "[con_id=10] swap container with mark _s4") != nullptr);
+    CHECK(strstr(cmd, "[con_id=11] swap container with mark _m4") == nullptr);
+    free(cmd);
+  }
+
+  json_object_put(ws);
+  close(sv[0]);
+  close(sv[1]);
+}
+
 /* dead_master_ws */
 
 static void test_dead_master_ws(void) {
@@ -2012,6 +2074,19 @@ static void test_move_event_is_drag(void) {
   act.ev_x = 452;
   CHECK(!move_event_is_drag(&t, 0, &act));
   act.ev_x = 451;
+  CHECK(move_event_is_drag(&t, 0, &act));
+
+  /* Кросс-выходной бросок: событие осталось в координатах источника,
+     вне прямоугольника принимающего стола, но живой слот уже здесь.
+     Это drag, а не команда: иначе новичок становился бы мастером. */
+  t.ws_x = 1280;
+  t.ws_y = 0;
+  t.ws_w = 1280;
+  t.ws_h = 720;
+  act.ev_x = 100;
+  act.ev_y = 100;
+  act.ev_w = 454;
+  act.ev_h = 695;
   CHECK(move_event_is_drag(&t, 0, &act));
 
   CHECK(!move_event_is_drag(&t, -1, &act));
@@ -3408,6 +3483,7 @@ int main(void) {
   test_watchdog_defer();
   test_watchdog_moved_out();
   test_stack_wrapper_heal();
+  test_retile_cross_output_drag_left();
   test_dead_master_ws();
   test_snapshots();
   test_snap_matches_preswapped();

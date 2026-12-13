@@ -41,13 +41,15 @@ give you dwm-style zoom. The daemon runs as a normal Sway client, talks over
 - Zoom with the standard bindings. A stacked window moves to the master with
   `move left` in one direct swap. The master keeps the native move and can
   travel to the left output; `move right` first restores a remembered zoom,
-  otherwise swaps it with the stack top. The full table is in
+  otherwise swaps it with the stack top. From the stack, `move right` joins
+  the next output's stack and takes focus with it. The full table is in
   [Usage](#usage).
 - `move up` and `move down` on the master swap it with the top or bottom of the
   stack in one batch, without an intermediate full-width frame.
 - Mouse drag keeps the layout. Drop on the left edge of the master to promote;
   drop to the right of the master to join the top of the stack; drop on a stack
-  edge to reorder; drop onto another stack window to swap places.
+  edge to reorder; drop onto another stack window to swap places. On another
+  output the drop zone decides too: the stack side keeps that output's master.
 - Standard bindings are intercepted at runtime: the daemon reads `GET_CONFIG`,
   temporarily replaces only the effective top-level `move up`/`move down`/
   `move right`/`move left` binds, and restores them on exit. Your config is
@@ -111,9 +113,9 @@ Range 10..90, default 55.
 | Action | On the master | On a stacked window |
 | --- | --- | --- |
 | `move left` | Native move, can travel to the left output | Promote to master |
-| `move right` | Restore the remembered zoom, otherwise swap with the stack top | Move to the right output, otherwise promote |
+| `move right` | Restore the remembered zoom, otherwise swap with the stack top | Move to the right output's stack and take focus; otherwise promote |
 | `move up` / `move down` | Swap with the stack top / bottom | Native move |
-| Mouse drag | Left edge promotes; right of the master joins the stack top | Edges reorder; center swaps |
+| Mouse drag | Left edge promotes; right of the master joins the stack top; a stack drop on another output keeps its master | Edges reorder; center swaps |
 
 No new keybindings are needed. The daemon replaces the effective top-level
 `move` binds at runtime and restores them when it exits, so your Sway config

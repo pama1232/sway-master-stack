@@ -219,10 +219,11 @@ move. An event matching a recorded echo is ignored.
 
 `MOVE-EVT-2` A mouse drag is recognized when the event rectangle is
 stale relative to the live slot by more than 2 px in x, y, width or
-height, and the event center is inside the workspace. The final DFS leaf
-order is authoritative for a drag. Command moves use the command
-semantics in §6. A cross-output transfer is not a drag: the event center
-is outside the source workspace.
+height. The event center may lie outside the receiving workspace: Sway
+serializes cross-output drags and direct transfers before relayout, so
+the stale rectangle is the only reliable discriminator. The final DFS
+leaf order is authoritative for a drag. Command moves whose event
+rectangle matches the live slot use the command semantics in §6.
 
 `MOVE-EVT-3` If the moved window carries a daemon mark, the daemon MUST
 canonicalize all workspaces, because the source may have lost its master
@@ -300,7 +301,7 @@ still works.
 | `move left` | master | Fallback native move; the master may travel to the left output. |
 | `move right` | master with valid `_p` | Direct return: the `_p` holder becomes master again; `_p` is cleared; the old master returns to the stack. |
 | `move right` | master without valid `_p` | Direct flip with the stack top; the old master gets `_p`; output does not change. A lone master falls back and may travel to the right output. |
-| `move right` | stack with a right output | Direct transfer to that output; `_s`/`_p` are removed from the moved window and the source stack gets a new top. |
+| `move right` | stack with a right output | Direct transfer to that output; the destination keeps its master and puts the moved window into its stack in DFS order; focus follows the window; `_s`/`_p` are removed from the moved window and the source stack gets a new top. |
 | `move right` | stack without a right output | Direct zoom (same result as `move left` on a stack window), with `_p` on the old master. |
 | `move up` | master | Direct flip with the stack top; the old master gets `_p` and becomes the stack top. |
 | `move down` | master | Direct flip with the stack bottom; the old master gets `_p` and becomes the stack bottom. |
@@ -334,6 +335,12 @@ echo cache or is harmless.
 `fallback`, the client sends the native move itself. The user's key MUST
 remain functional even when the daemon is stopped.
 
+`MOVE-6` A direct cross-output `move right` MUST move focus with the
+window. The destination workspace keeps its current master when the
+moved window joins its stack; the incoming window MUST NOT be promoted
+over it. Only an empty destination, or a drop on the destination's left
+edge, makes the incoming window master.
+
 ---
 
 ## 7. Mouse drag
@@ -345,7 +352,9 @@ center of another stack window swaps the two windows.
 
 `DRAG-2` The final order is the DFS leaf order produced by Sway. The
 daemon MUST NOT apply the command-specific promotion/demotion branches to
-a drag.
+a drag. The only cross-output adjustment is `DRAG-6`: after a left-edge
+drop the previous destination master is lifted to the top of the stack,
+never installed as master.
 
 `DRAG-3` A window that arrives on a workspace with foreign `_m`/`_s`/`_p`
 marks loses those marks; the destination workspace keeps its own master
@@ -362,6 +371,12 @@ the window is still alive elsewhere.
 a master. The next layout pass on the source selects the top of the
 remaining stack and repairs `_s`. A later spawn on the source MUST NOT
 pull the old master back across outputs.
+
+`DRAG-6` A cross-output drop follows the same edge rules. A drop on the
+left edge makes the moved window the destination master and lifts the
+previous destination master to the top of its stack. A drop on the stack
+side keeps the destination master and inserts the moved window into its
+stack in DFS order. Focus follows the moved window.
 
 ---
 
@@ -532,9 +547,9 @@ the E2E suite. The current baseline is:
 
 | Suite | Count |
 | --- | --- |
-| Unit checks | 1210 |
-| E2E scenarios | 33 |
-| E2E checks | 414 |
+| Unit checks | 1221 |
+| E2E scenarios | 34 |
+| E2E checks | 424 |
 
 `CONF-2` The main traceability groups are:
 
@@ -544,10 +559,10 @@ the E2E suite. The current baseline is:
 | Layout and proportions | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot`, `test_retile_small` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
 | Spawn and close | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_spawn_verdicts`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
 | Direct moves | `MOVE-*` | `test_direct_flip_plan`, `test_master_right_plan`, `test_control_parse_move`, `test_bind_plans` | `zoom`, `left_direct`, `edge_moves`, `stack_moves`, `n2_edges`, `master_right_rotates`, `master_right_swap`, `master_right_stale_p`, `n2_swap` |
-| Drag | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_master_empty_output` |
+| Drag | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign`, `test_retile_cross_output_drag_left` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_output_stack`, `drag_master_empty_output` |
 | Watchdog | `WD-*` | `test_watchdog_defer`, `test_watchdog_moved_out`, `test_watchdog_cache`, `test_stack_wrapper_heal` | `watchdog_lone_master`, `move_jitter` |
 | Fullscreen | `FS-*` | `test_state_queues`, `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
-| Multi-output | `DRAG-5`, `MOVE-*` | `test_output_right_of` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn` |
+| Multi-output | `DRAG-5`, `DRAG-6`, `MOVE-*` | `test_output_right_of`, `test_retile_cross_output_drag_left` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn`, `drag_output_stack` |
 | Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_boot_sync`, `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
 | Bind interception | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_bind_edges`, `test_control_paths`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
 | IPC and limits | `LIMIT-*` | `test_ipc`, `test_ipc_resync`, `test_socket_config`, `test_posix_io`, `test_retile_batch_overflow`, `test_watchdog_cache` | `close_fast`, `long_names` |

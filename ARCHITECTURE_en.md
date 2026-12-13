@@ -598,7 +598,7 @@ plus AddressSanitizer and UndefinedBehaviorSanitizer.
 
 `tests/unit/test_main.c` includes `src/main.c` directly with
 `#define main sms_main`. This makes static functions testable without
-extracting them into a separate library. There are 1210 checks now.
+extracting them into a separate library. There are 1221 checks now.
 Covered: name escaping, JSON accessors, tile collection, proportions,
 snapshots, echo cache, command building, IPC framing, POSIX I/O, focus
 lookup, event handling, the master invariant used by the center-swap
@@ -638,12 +638,14 @@ scratchpad return into tiling, center drop drag (requires `wlrctl`),
 zoom, direct `move left` without a native move, edge moves, raw
 stack-reorder batch accounting, rotation, tabbed stack, long names,
 runtime `move up/down` interception (requires `wtype`), master to the
-right output (including the direct `_p` zoom return), master-right swap
-without an output (n=3 and n=2, including stale `_p`), the `move left`
-bind on two outputs (requires `wtype`), an empty source workspace after
-a cross-output move followed by a spawn, a master dragged to an empty
-output, a lone-master watchdog regression (also runs without `wlrctl`),
-and a second output. That is 33 scenarios / 414 checks in total.
+right output (including the direct `_p` zoom return), a stack window
+transferred to the right output's stack with focus, a master dropped into
+another output's stack, master-right swap without an output (n=3 and
+n=2, including stale `_p`), the `move left` bind on two outputs (requires
+`wtype`), an empty source workspace after a cross-output move followed by
+a spawn, a master dragged to an empty output, a lone-master watchdog
+regression (also runs without `wlrctl`), and a second output. That is 34
+scenarios / 424 checks in total.
 
 ```sh
 tests/e2e/run.sh

@@ -421,7 +421,9 @@ static bool control_master_return_focus(int cmd_fd, ControlFocus *f) {
 
 /* move right из стопки при живом правом выходе: ровно один переброс,
    без промежуточной ротации. Метки уезжающего окна снимаем, _s
-   перевешиваем на новый верх; исходный стол сразу канонизируем. */
+   перевешиваем на новый верх; исходный стол сразу канонизируем.
+   `move container to output` в Sway возвращает фокус исходному столу,
+   поэтому окно догоняем явным focus: клавиша уносит фокус с собой. */
 static bool control_stack_output_focus(int cmd_fd, ControlFocus *f) {
   Tiled *t = &f->tiles;
   if (!retile_canonical(f->ws, t))
@@ -440,6 +442,7 @@ static bool control_stack_output_focus(int cmd_fd, ControlFocus *f) {
   int64_t top = (idx == 1) ? ((t->n >= 3) ? t->id[2] : 0) : t->id[1];
   if (top > 0)
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] mark --add %s", top, f->mk_s);
+  BATCH_APPENDF(&b, "[con_id=%" PRId64 "] focus", f->con_id);
   if (!control_send(cmd_fd, f, &b, t->master_id))
     return false;
 

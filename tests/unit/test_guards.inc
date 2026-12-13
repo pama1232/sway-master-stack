@@ -904,7 +904,8 @@ static void test_control_moves(void) {
               "[con_id=20] move container to output right; "
               "[con_id=20] unmark _s4; "
               "[con_id=20] unmark _p4; "
-              "[con_id=30] mark --add _s4");
+              "[con_id=30] mark --add _s4; "
+              "[con_id=20] focus");
     free(out_cmd);
   }
   frame = ipc_read_frame(sv[1], GET_TREE);
@@ -940,7 +941,8 @@ static void test_control_moves(void) {
     CHECK_STR(out_cmd,
               "[con_id=20] move container to output right; "
               "[con_id=20] unmark _s4; "
-              "[con_id=20] unmark _p4");
+              "[con_id=20] unmark _p4; "
+              "[con_id=20] focus");
     free(out_cmd);
   }
   frame = ipc_read_frame(sv[1], GET_TREE);

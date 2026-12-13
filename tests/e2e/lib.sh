@@ -344,6 +344,16 @@ e2e_current_ws() {
     jq -r '.[] | select(.focused) | .name' 2>/dev/null
 }
 
+e2e_wait_current_ws() {
+  local ws=$1 i
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    [ "$(e2e_current_ws)" = "$ws" ] && return 0
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "фокус не перешёл на workspace '$ws' (сейчас '$(e2e_current_ws)')"
+  return 1
+}
+
 e2e_switch_ws() {
   local ws=$1 i
   swaymsg workspace "$ws" >/dev/null 2>&1 || true
@@ -690,6 +700,24 @@ e2e_focus_app() {
     sleep "$E2E_POLL"
   done
   e2e_fail "не удалось сфокусировать '$app'"
+  return 1
+}
+
+# Фокус должен приехать сам (например, вместе с перенесённым окном):
+# здесь ничего не фокусируем, только ждём.
+e2e_wait_focus_app() {
+  local app=$1 i j focused
+  for ((i = 0; i < E2E_TRIES; i++)); do
+    j=$(e2e_app_json_any "$app")
+    if [ -n "$j" ]; then
+      focused=$(jq -r '.focused // false' <<<"$j" 2>/dev/null)
+      if [ "$focused" = true ]; then
+        return 0
+      fi
+    fi
+    sleep "$E2E_POLL"
+  done
+  e2e_fail "окно '$app' не получило фокус"
   return 1
 }
 

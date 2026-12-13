@@ -228,11 +228,12 @@ fullscreen. После исчезновения последнего fullscreen-
 
 `MOVE-EVT-2` Перетаскивание мышью распознаётся, когда прямоугольник
 события устарел относительно живого слота более чем на 2 px по x, y,
-ширине или высоте, а центр события находится внутри воркспейса.
-Итоговый DFS-порядок листьев авторитетен для перетаскивания.
-Перемещения командами используют семантику §6. Перенос на другой выход
-не является перетаскиванием: центр события находится вне исходного
-воркспейса.
+ширине или высоте. Центр события может лежать вне принимающего
+воркспейса: Sway сериализует кросс-выходные броски и прямые переносы до
+перекладки, поэтому устаревший прямоугольник — единственный надёжный
+признак. Итоговый DFS-порядок листьев авторитетен для перетаскивания.
+Перемещения командами, чей прямоугольник совпал с живым слотом,
+используют семантику §6.
 
 `MOVE-EVT-3` Если перемещаемое окно несёт метку демона, демон ДОЛЖЕН
 канонизировать все воркспейсы, потому что источник мог потерять мастера
@@ -309,7 +310,7 @@ swap или структурный retile этого воркспейса. Он 
 | `move left` | мастер | Нативный fallback; мастер МОЖЕТ уехать на левый выход. |
 | `move right` | мастер с валидной `_p` | Прямой возврат: держатель `_p` снова становится мастером; `_p` снимается; прежний мастер возвращается в стопку. |
 | `move right` | мастер без валидной `_p` | Прямой флип с вершиной стопки; прежний мастер получает `_p`; выход не меняется. Одинокий мастер уходит в fallback и МОЖЕТ уехать на правый выход. |
-| `move right` | стопка при живом правом выходе | Прямой перенос на этот выход; `_s`/`_p` снимаются с перемещённого окна, у исходной стопки появляется новая вершина. |
+| `move right` | стопка при живом правом выходе | Прямой перенос на этот выход; принимающий стол сохраняет своего мастера и ставит окно в стопку по DFS-порядку; фокус едет с окном; `_s`/`_p` снимаются с перемещённого окна, у исходной стопки появляется новая вершина. |
 | `move right` | стопка без правого выхода | Прямой зум (тот же результат, что `move left` на окне стопки), с `_p` на прежнем мастере. |
 | `move up` | мастер | Прямой флип с вершиной стопки; прежний мастер получает `_p` и становится вершиной стопки. |
 | `move down` | мастер | Прямой флип с дном стопки; прежний мастер получает `_p` и становится дном стопки. |
@@ -343,6 +344,12 @@ swap или структурный retile этого воркспейса. Он 
 клиент сам отправляет нативный `move`. Клавиша пользователя ДОЛЖНА
 оставаться рабочей, даже когда демон остановлен.
 
+`MOVE-6` Прямой кросс-выходной `move right` ДОЛЖЕН уносить фокус вместе
+с окном. Принимающий воркспейс сохраняет текущего мастера, когда окно
+встаёт в его стопку; приехавшее окно НЕ ДОЛЖНО промоутироваться поверх
+него. Мастером оно становится только на пустом приёмнике или при
+броске/переносе на левый край.
+
 ---
 
 ## 7. Перетаскивание мышью
@@ -354,7 +361,9 @@ swap или структурный retile этого воркспейса. Он 
 
 `DRAG-2` Итоговый порядок — DFS-порядок листьев, который создал Sway.
 Демон НЕ ДОЛЖЕН применять к перетаскиванию ветки повышения/понижения,
-специфичные для команд.
+специфичные для команд. Единственная кросс-выходная поправка — `DRAG-6`:
+после броска на левый край прежний мастер приёмника поднимается наверх
+стопки и никогда не становится мастером.
 
 `DRAG-3` Окно, приехавшее на воркспейс с чужими метками `_m`/`_s`/`_p`,
 теряет эти метки; воркспейс назначения сохраняет своего мастера и якоря
@@ -371,6 +380,12 @@ swap или структурный retile этого воркспейса. Он 
 мастера. Следующий проход раскладки источника выбирает вершину
 оставшейся стопки и чинит `_s`. Последующее появление на источнике НЕ
 ДОЛЖНО притягивать старого мастера обратно через выходы.
+
+`DRAG-6` Кросс-выходной бросок подчиняется тем же правилам краёв. Бросок
+на левый край делает перемещённое окно мастером приёмника и поднимает
+прежнего мастера приёмника наверх его стопки. Бросок в сторону стопки
+сохраняет мастера приёмника и ставит перемещённое окно в стопку по
+DFS-порядку. Фокус едет с перемещённым окном.
 
 ---
 
@@ -543,9 +558,9 @@ watchdog из `DRAG-4`.
 
 | Набор | Количество |
 | --- | --- |
-| Unit-проверки | 1210 |
-| E2E-сценарии | 33 |
-| E2E-проверки | 414 |
+| Unit-проверки | 1221 |
+| E2E-сценарии | 34 |
+| E2E-проверки | 424 |
 
 `CONF-2` Основные группы трассировки:
 
@@ -555,10 +570,10 @@ watchdog из `DRAG-4`.
 | Раскладка и пропорции | `LAYOUT-*` | `test_collect`, `test_proportions`, `test_structure_drift`, `test_master_out_of_slot`, `test_retile_small` | `spawn_geometry`, `master_close`, `n2_swap`, `tabbed_stack`, `proportion_stability`, `proportion_direct` |
 | Появление и закрытие | `NEW-*`, `CLOSE-*` | `test_spawn_build_fast`, `test_spawn_verdicts`, `test_close_fast`, `test_close_fs_flushes_promote`, `test_dead_master_ws`, `test_snap_matches_preswapped` | `master_close`, `close_fast`, `master_scratchpad`, `scratchpad_toggle`, `scratch_spawn`, `move_empty_spawn` |
 | Прямые перемещения | `MOVE-*` | `test_direct_flip_plan`, `test_master_right_plan`, `test_control_parse_move`, `test_bind_plans` | `zoom`, `left_direct`, `edge_moves`, `stack_moves`, `n2_edges`, `master_right_rotates`, `master_right_swap`, `master_right_stale_p`, `n2_swap` |
-| Перетаскивание | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_master_empty_output` |
+| Перетаскивание | `DRAG-*` | `test_move_event_is_drag`, `test_dfs_stack_anchor`, `test_retile_unmark_foreign`, `test_retile_cross_output_drag_left` | `drag_center`, `drag_edges`, `drag_output_spawn`, `drag_output_stack`, `drag_master_empty_output` |
 | Watchdog | `WD-*` | `test_watchdog_defer`, `test_watchdog_moved_out`, `test_watchdog_cache`, `test_stack_wrapper_heal` | `watchdog_lone_master`, `move_jitter` |
 | Fullscreen | `FS-*` | `test_state_queues`, `test_spawn_fs_race`, `test_close_fs_flushes_promote` | `fullscreen` |
-| Несколько выходов | `DRAG-5`, `MOVE-*` | `test_output_right_of` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn` |
+| Несколько выходов | `DRAG-5`, `DRAG-6`, `MOVE-*` | `test_output_right_of`, `test_retile_cross_output_drag_left` | `multi_output`, `multi_output_single_step`, `move_empty_spawn`, `master_output_right`, `bind_left_output`, `drag_output_spawn`, `drag_output_stack` |
 | Pre-swap | `NEW-2`, `WS-1`, `WS-2` | `test_ps_boot_sync`, `test_ps_rule_guard`, `test_ps_clear_all`, `test_ps_unmark_token_live`, `test_ps_claim_name_reuse`, `test_retile_presend_cancel` | `move_jitter`, `scratch_spawn`, `bind_intercept` |
 | Перехват биндов | `CTL-*`, `BIND-*` | `test_bind_plans`, `test_bind_edges`, `test_control_paths`, `test_control_parse_move` | `bind_intercept`, `bind_left_output`, `master_right_swap` |
 | IPC и лимиты | `LIMIT-*` | `test_ipc`, `test_ipc_resync`, `test_socket_config`, `test_posix_io`, `test_retile_batch_overflow`, `test_watchdog_cache` | `close_fast`, `long_names` |

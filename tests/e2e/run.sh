@@ -1436,6 +1436,54 @@ t_drag_output_spawn() {
     "spawn after drag: у app2 нет _s правого"
 }
 
+# Бросок мастера на другой выход в область стопки: окно должно встать
+# в стопку, а не стать мастером принимающего стола. Фокус едет с окном.
+t_drag_output_stack() {
+  local out ws2 ax ay aw ah
+  out=$(e2e_create_output) || return 1
+  ws2=$(swaymsg -t get_workspaces -r 2>/dev/null |
+    jq -r --arg o "$out" '[.[] | select(.output == $o)][0].name // empty' 2>/dev/null)
+  if [ -z "$ws2" ]; then
+    e2e_fail "не удалось определить workspace на выходе '$out'"
+    return 1
+  fi
+
+  e2e_spawn_on 10 "$ws2" || return 1
+  e2e_spawn_on 11 "$ws2" || return 1
+  e2e_wait_master "$(e2e_app 11)" "$ws2" || return 1
+
+  e2e_switch_ws 1 || return 1
+  e2e_spawn_until 1 1 || return 1
+  e2e_spawn_until 2 2 || return 1
+  e2e_spawn_until 3 3 || return 1
+  e2e_wait_master "$(e2e_app 3)" || return 1
+
+  # Правая часть мастера правого выхода — область стопки.
+  ax=$(e2e_app_rect "$(e2e_app 11)" x)
+  ay=$(e2e_app_rect "$(e2e_app 11)" y)
+  aw=$(e2e_app_rect "$(e2e_app 11)" width)
+  ah=$(e2e_app_rect "$(e2e_app 11)" height)
+  e2e_drag_to "$(e2e_app 3)" $((ax + aw * 3 / 4)) $((ay + ah / 2)) || return 1
+  e2e_wait_app_ws "$(e2e_app 3)" "$ws2" || return 1
+  e2e_wait_master "$(e2e_app 11)" "$ws2" || return 1
+  e2e_wait_stack_apps "$(e2e_app 10) $(e2e_app 3)" "$ws2" || return 1
+  e2e_wait_master "$(e2e_app 2)" || return 1
+  e2e_wait_stack_apps "$(e2e_app 1)" || return 1
+  e2e_wait_focus_app "$(e2e_app 3)" || return 1
+  e2e_wait_current_ws "$ws2" || return 1
+
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 11)" \
+    "drag stack: мастер правого не сменился"
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" "$(e2e_app 10) $(e2e_app 3)" \
+    "drag stack: брошенное окно встало в стопку"
+  e2e_check_eq "$(e2e_leaf_count "$ws2")" 3 "drag stack: окон на правом"
+  e2e_check_eq "$(e2e_master_app 1)" "$(e2e_app 2)" \
+    "drag stack: мастер левого — верх стопки"
+  e2e_check_eq "$(e2e_stack_apps 1)" "$(e2e_app 1)" \
+    "drag stack: стопка левого"
+  e2e_check_eq "$(e2e_current_ws)" "$ws2" "drag stack: фокус на правом"
+}
+
 # Единственное окно уехало нативный move right на второй выход, исходный
 # стол опустел. Pre-swap токен остался на уехавшем окне; спавн нового на
 # пустом столе не должен свапнуть его обратно через выходы. Каждый стол
@@ -1665,12 +1713,16 @@ t_master_output_right() {
   e2e_check_true "$(grep -q 'move container to output right' <<<"$after" \
     || echo true)" "master right: переброса на выход нет"
 
-  # Окно стопки move right: один переброс на соседний выход.
+  # Окно стопки move right: один переброс на соседний выход. Фокус
+  # уезжает вместе с окном; на принимающем столе мастер не меняется,
+  # приехавшее окно встаёт в стопку по DFS-порядку Sway.
   e2e_focus_app "$(e2e_app 3)" || return 1
   lines=$(wc -l < "$log")
   wtype -M logo -M shift -k Right -m shift -m logo
   e2e_wait_app_ws "$(e2e_app 3)" "$ws2" || return 1
-  e2e_wait_master "$(e2e_app 3)" "$ws2" || return 1
+  e2e_wait_stack_apps "$(e2e_app 10) $(e2e_app 3)" "$ws2" || return 1
+  e2e_wait_focus_app "$(e2e_app 3)" || return 1
+  e2e_wait_current_ws "$ws2" || return 1
 
   e2e_check_eq "$(e2e_master_app 1)" "$(e2e_app 2)" \
     "move right: новый мастер исходного стола"
@@ -1679,33 +1731,46 @@ t_master_output_right() {
   e2e_check_eq "$(e2e_leaf_count 1)" 2 "move right: окон на исходном столе"
   e2e_check_eq "$(e2e_stack_layout 1)" none "move right: плоский канон n=2"
 
-  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 3)" \
-    "move right: мастер на правом выходе"
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 11)" \
+    "move right: мастер правого выхода не сменился"
   e2e_check_eq "$(e2e_stack_apps "$ws2")" \
-    "$(e2e_app 11) $(e2e_app 10)" "move right: прежний мастер ушёл в стопку"
+    "$(e2e_app 10) $(e2e_app 3)" "move right: окно встало в стопку"
   e2e_check_eq "$(e2e_leaf_count "$ws2")" 3 "move right: окон на правом выходе"
   e2e_check_eq "$(e2e_stack_layout "$ws2")" splitv \
     "move right: layout правого стола"
+  e2e_check_eq "$(e2e_current_ws)" "$ws2" \
+    "move right: фокус перешёл на правый выход"
+  e2e_check_eq "$(jq -r '.focused' <<<"$(e2e_app_json_any "$(e2e_app 3)")")" \
+    true "move right: фокус на уехавшем окне"
 
   after=$(tail -n +$((lines + 1)) "$log")
   e2e_check_true "$(grep -q 'ctl: move right → соседний выход' <<<"$after" \
     && echo true)" "move right: демон выбрал прямой путь"
   e2e_check_true "$(grep -q 'move container to output right' <<<"$after" \
     && echo true)" "move right: один переброс на выход"
+  e2e_check_true "$(grep -q '\[con_id=[0-9]*\] focus' <<<"$after" \
+    && echo true)" "move right: фокус догоняет окно"
   e2e_check_true "$(grep -q 'демо/возврат' <<<"$after" || echo true)" \
     "move right: без промежуточной ротации"
 
-  # Возврат нативным move left: правый стол отдаёт окно и сам
-  # пересобирается, исходный снова получает его мастером.
+  # app3 теперь в стопке правого выхода: move left зумит его на месте,
+  # не унося на левый выход. Повторный move left уже мастером — нативный
+  # fallback на левый выход; правый стол сам выбирает нового мастера.
+  e2e_focus_app "$(e2e_app 3)" || return 1
+  e2e_move left
+  e2e_wait_master "$(e2e_app 3)" "$ws2" || return 1
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" \
+    "$(e2e_app 10) $(e2e_app 11)" "move left: зум в стопке правого выхода"
+
   e2e_focus_app "$(e2e_app 3)" || return 1
   e2e_move left
   e2e_wait_app_ws "$(e2e_app 3)" 1 || return 1
   e2e_wait_master "$(e2e_app 3)" || return 1
   e2e_check_eq "$(e2e_stack_apps 1)" \
     "$(e2e_app 2) $(e2e_app 1)" "move left: исходная стопка"
-  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 11)" \
+  e2e_check_eq "$(e2e_master_app "$ws2")" "$(e2e_app 10)" \
     "move left: правый стол вернул мастера"
-  e2e_check_eq "$(e2e_stack_apps "$ws2")" "$(e2e_app 10)" \
+  e2e_check_eq "$(e2e_stack_apps "$ws2")" "$(e2e_app 11)" \
     "move left: правый стол вернул стопку"
 }
 
@@ -1985,11 +2050,12 @@ default_floating_border normal'
   run_case drag_center t_drag_center
   run_case drag_edges t_drag_edges
   run_case drag_output_spawn t_drag_output_spawn
+  run_case drag_output_stack t_drag_output_stack
   run_case drag_master_empty_output t_drag_master_empty_output
   E2E_SWAY_EXTRA=
 else
   skip_cases "нет wlrctl" drag_center drag_edges drag_output_spawn \
-    drag_master_empty_output
+    drag_output_stack drag_master_empty_output
 fi
 run_case zoom t_zoom
 run_case n2_swap t_n2_swap

@@ -938,22 +938,17 @@ static void retile_unmark_foreign(json_object *n, int64_t wid, CmdBatch *b) {
 }
 
 /* Событие move пришло от броска мышью? У drag в событии ещё старый
-   rect (Sway сериализует контейнер до раскладки), у команды — новый.
-   Допуск 2 px: рамки/округление не должны превращать команду в drag. */
+   rect (Sway сериализует контейнер до раскладки), у команды move — новый.
+   Допуск 2 px: рамки/округление не должны превращать команду в drag.
+   Кросс-выходной бросок сюда тоже попадает: его rect остался в
+   координатах источника, а живой слот уже на принимающем столе. Поэтому
+   отдельной ветки «событие вне стола = команда» нет: иначе любой бросок
+   на другой выход считался бы командой и новичок становился мастером
+   вопреки точке броска. */
 [[nodiscard]] static bool move_event_is_drag(const Tiled *t, int pi,
                                              const Act *act) {
   if (pi < 0 || !act->ev_rect)
     return false;
-  /* Событие с другого выхода: rect ещё в координатах источника, вне
-     этого стола. Это перенос окна, а не бросок внутри стола: порядок
-     задаёт не DFS, иначе новичок на выходе не станет мастером. */
-  if (t->ws_w > 0 && t->ws_h > 0) {
-    int64_t cx = act->ev_x + act->ev_w / 2;
-    int64_t cy = act->ev_y + act->ev_h / 2;
-    if (cx < t->ws_x || cx >= t->ws_x + t->ws_w || cy < t->ws_y ||
-        cy >= t->ws_y + t->ws_h)
-      return false;
-  }
   int64_t dx = t->rx[pi] - act->ev_x;
   int64_t dy = t->ry[pi] - act->ev_y;
   int64_t dw = t->rw[pi] - act->ev_w;
@@ -1102,6 +1097,14 @@ static bool retile_ws(int fd, json_object *root, json_object *ws,
   }
 
   int64_t m = t.id[0];
+  /* Кросс-выходной бросок на левый край: Sway ставит брошенное окно
+     первым, а прежнего мастера может оставить в конце DFS. Позиция
+     «левее мастера» означает промоушен, поэтому прежний мастер должен
+     вернуться наверх стопки, как при обычном drag left. Бросок в стопку
+     сюда не попадает: там первый лист DFS — действующий мастер. */
+  if (dfs_order && displaced < 0 && act->moved > 0 && act->moved == m &&
+      t.master_id > 0 && t.master_id != m)
+    displaced = t.master_id;
   if (t.master_id != m) {
     BATCH_APPENDF(&b, "[con_id=%" PRId64 "] mark --add %s", m, mk_m);
     if (t.partner_id > 0) {
