@@ -1,4 +1,5 @@
 # The project is C, not C++: tell GitHub Linguist the real language.
 # Without this GitHub classifies *.inc and the shared header as C++.
-*.inc linguist-language=C
+*.c linguist-language=C
 *.h linguist-language=C
+*.inc linguist-language=C
